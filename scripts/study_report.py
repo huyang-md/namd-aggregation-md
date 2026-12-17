@@ -74,18 +74,40 @@ def read_metrics(analysis_dir):
     return m
 
 
+def find_summary(root, ana_root, name, explicit_root):
+    """Path of a system's summary.txt, or None if no layout matches.
+
+    Two layouts are recognised: the one aggregate.py/analyze.py write by
+    default (<root>/<system>/analysis/summary.txt) and the flat one this tool
+    historically documented (<analysis-root>/<system>/summary.txt). An
+    explicitly passed --analysis-root wins; the default lookup tries the
+    natural layout first, so 'scaffold -> analyse -> report' just works
+    without copying files around.
+    """
+    natural = os.path.join(root, name, "analysis", "summary.txt")
+    flat = os.path.join(ana_root, name, "summary.txt")
+    candidates = [flat, natural] if explicit_root else [natural, flat]
+    for c in candidates:
+        if os.path.exists(c):
+            return c
+    return None
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", required=True, help="parent dir with one system per subdir")
-    p.add_argument("--analysis-root", help="dir holding one analysis/ per system "
-                                           "(default: <root>/../_analysis/compare)")
+    p.add_argument("--analysis-root", help="dir holding one <system>/summary.txt per system. "
+                                           "Summaries written by aggregate.py/analyze.py to "
+                                           "<root>/<system>/analysis/ are found automatically, "
+                                           "so this is only needed for a custom layout.")
     p.add_argument("--resname", default="LIG")
     p.add_argument("--json", action="store_true")
     a = p.parse_args(argv)
 
     root = os.path.abspath(a.root)
     ana_root = a.analysis_root or os.path.join(os.path.dirname(root), "_analysis", "compare")
+    explicit_root = bool(a.analysis_root)
 
     systems, metrics = [], {}
     for name in sorted(os.listdir(root)):
@@ -100,7 +122,8 @@ def main(argv=None):
         if not info:
             continue
         systems.append(info)
-        metrics[info["name"]] = read_metrics(os.path.join(ana_root, info["name"]))
+        summary = find_summary(root, ana_root, info["name"], explicit_root)
+        metrics[info["name"]] = read_metrics(os.path.dirname(summary)) if summary else None
 
     if not systems:
         sys.exit(f"no systems with a PSF under {root}")
@@ -148,8 +171,10 @@ def main(argv=None):
             claims.append(("Analysis geometry is physical", BAD,
                            f"sanity check failed in {', '.join(sanity)}"))
     else:
+        missing = [s["name"] for s in systems if not metrics.get(s["name"])]
         claims.append(("J-type / distance measured", UNK,
-                       f"no analysis summary under {ana_root}"))
+                       f"no analysis summary for {', '.join(missing)} "
+                       f"(looked in <root>/<system>/analysis/ and {ana_root})"))
 
     blockers = [k for k in ("concentration", "spacing", "length", "oneFourScaling")
                 if k in failed]

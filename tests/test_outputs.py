@@ -10,6 +10,7 @@ sys.path.insert(0, HERE)                                   # reuse the synthetic
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
 import aggregate  # noqa: E402
+import study_report  # noqa: E402
 from test_core import ToolCase, write_dcd, write_psf  # noqa: E402
 
 try:
@@ -69,6 +70,38 @@ class TestVmdScript(ToolCase):
         self.assertIn("water or ion", tcl)
         # solvent rep + one cluster rep + one singleton rep
         self.assertEqual(tcl.count("mol addrep"), 3)
+
+
+class TestSummaryDiscovery(ToolCase):
+    """study_report must find the summaries aggregate.py writes by default."""
+
+    def _write(self, path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("summary\n")
+        return path
+
+    def test_natural_layout_is_the_default(self):
+        # what aggregate.py --dir <root>/sys writes
+        nat = self._write(os.path.join(self.dir, "sys", "analysis", "summary.txt"))
+        flat_root = os.path.join(self.dir, "_analysis", "compare")
+        self.assertEqual(study_report.find_summary(self.dir, flat_root, "sys", False), nat)
+
+    def test_flat_layout_is_the_fallback(self):
+        flat_root = os.path.join(self.dir, "_analysis", "compare")
+        flat = self._write(os.path.join(flat_root, "sys", "summary.txt"))
+        self.assertEqual(study_report.find_summary(self.dir, flat_root, "sys", False), flat)
+
+    def test_explicit_analysis_root_wins_over_natural(self):
+        nat = self._write(os.path.join(self.dir, "sys", "analysis", "summary.txt"))
+        flat_root = os.path.join(self.dir, "_analysis", "compare")
+        flat = self._write(os.path.join(flat_root, "sys", "summary.txt"))
+        self.assertEqual(study_report.find_summary(self.dir, flat_root, "sys", True), flat)
+        self.assertEqual(study_report.find_summary(self.dir, flat_root, "sys", False), nat)
+
+    def test_missing_everywhere_returns_none(self):
+        flat_root = os.path.join(self.dir, "_analysis", "compare")
+        self.assertIsNone(study_report.find_summary(self.dir, flat_root, "sys", False))
 
 
 @unittest.skipUnless(HAVE_MPL, "matplotlib not installed")
