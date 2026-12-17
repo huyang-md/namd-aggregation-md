@@ -240,6 +240,22 @@ def main(argv=None):
         if len(m["spacings"]) > 1:
             print("    WARN: mixed frame spacing in one system; "
                   "weight by time, not by frame, when averaging")
+
+    if not a.all and merged:
+        # the main system's production files, ordered by first step -- exactly
+        # what aggregate.py/analyze.py accept in one --traj list
+        main_natoms = max(merged, key=lambda m: m["covered_ns"])["natoms"]
+        prod = [r for r in rows
+                if "error" not in r and r["natoms"] == main_natoms
+                and not r["file"].endswith(".BAK") and PROD_RE.search(r["file"])]
+        prod.sort(key=lambda r: r["first_step"])
+        if prod:
+            last_ns = max(m["covered_ns"] for m in merged if m["natoms"] == main_natoms) / 2.0
+            here = os.path.dirname(os.path.abspath(__file__))
+            print("\nsuggested analysis (segments merge into one timeline, "
+                  "overlap frames are trimmed):")
+            print(f'  python "{os.path.join(here, "aggregate.py")}" --dir "{d}" '
+                  f'--traj {" ".join(r["file"] for r in prod)} --last-ns {last_ns:.0f}')
     return 0
 
 

@@ -24,8 +24,12 @@ Three measurements, matching the J-aggregation paper's figures:
 Outputs CSV files (Origin/Grace friendly) plus a text summary.
 
     python analyze.py --dir <dir> --traj 04_prod_02.dcd --last-ns 50
+    python analyze.py --dir <dir> --traj 04_prod.dcd 04_prod_final.dcd --last-ns 50
     python analyze.py --dir <dir> --traj nowater.dcd --planes
     python analyze.py --dir <dir> --traj 04_prod.dcd --stride 10 --no-rdf
+
+Several trajectory files of the same system are merged into one timeline
+(ordered by step, overlap frames trimmed, gaps reported).
 """
 from __future__ import annotations
 
@@ -181,7 +185,9 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dir", required=True)
-    p.add_argument("--traj", required=True, help=".dcd file name inside --dir")
+    p.add_argument("--traj", required=True, nargs="+", metavar="TRAJ",
+                   help="one or more .dcd file names inside --dir (segments of one "
+                        "system: ordered by step, overlaps trimmed, gaps reported)")
     p.add_argument("--psf", help="PSF to map atoms (default: case.json / ionized.psf)")
     p.add_argument("--last-ns", type=float, help="only the last N ns (default: case.json value)")
     p.add_argument("--stride", type=int, default=1)
@@ -222,9 +228,10 @@ def parse_args(argv=None):
 def main(argv=None):
     a = parse_args(argv)
     d = os.path.abspath(a.dir)
-    traj = a.traj if os.path.isabs(a.traj) else os.path.join(d, a.traj)
-    if not os.path.exists(traj):
-        sys.exit(f"no such trajectory: {traj}")
+    trajs = [t if os.path.isabs(t) else os.path.join(d, t) for t in a.traj]
+    for t in trajs:
+        if not os.path.exists(t):
+            sys.exit(f"no such trajectory: {t}")
 
     case = scaffold.load_case(d) if os.path.exists(os.path.join(d, scaffold.CASE_FILE)) else None
     ana = (case or scaffold.DEFAULT_CASE)["analysis"]
@@ -233,49 +240,51 @@ def main(argv=None):
     psf = a.psf or os.path.join(d, (case or {}).get("psf", "ionized.psf"))
 
     psf_natoms, mols = load_molecules(psf, resname)
-    dcd = namdlib.Dcd(traj)
-    indices, nmol, per, how = resolve_indices(dcd, psf_natoms, mols)
-    dt_ps = ts_fs / 1000.0
     # A DCD written by VMD carries nsavc=1 (one MD step), which is not a frame spacing.
-    # Only trust it above one step, or take --frame-ps as the explicit answer.
-    if a.frame_ps is not None:
-        ps_per_frame = float(a.frame_ps)
-    elif dcd.nsavc and dcd.nsavc > 1:
-        ps_per_frame = dcd.nsavc * dt_ps
-    else:
-        ps_per_frame = 0.0
-    ns_per_frame = ps_per_frame / 1000.0
+    # MultiDcd only chains such files, with --frame-ps supplying the spacing.
+    mcd = namdlib.MultiDcd(trajs, dt_ps=ts_fs / 1000.0, frame_ps=a.frame_ps)
+    indices, nmol, per, how = resolve_indices(mcd, psf_natoms, mols)
+
+    times = mcd.times_ps()
+    ps_per_frame = mcd.uniform_ps_per_frame()
+    ns_per_frame = ps_per_frame / 1000.0 if ps_per_frame else 0.0
+    total_ns = times[-1] / 1000.0 if times and times[-1] is not None else None
 
     last_ns = a.last_ns if a.last_ns is not None else ana.get("default_last_ns")
-    start = 0
     if last_ns:
-        if ps_per_frame <= 0:
+        if total_ns is None:
             print("[warn] this trajectory has no step information (nsavc=0), so --last-ns "
                   "cannot be applied; analysing every selected frame. Pass --frame-ps to declare "
                   "the spacing.")
             last_ns = None
         else:
-            n_back = int(round(last_ns / ns_per_frame))
-            start = max(0, dcd.frames - n_back)
-    frames = list(range(start, dcd.frames, max(1, a.stride)))
+            cutoff = total_ns - float(last_ns)
+    sel = None
+    if last_ns and total_ns is not None:
+        sel = [k for k, t in enumerate(times) if t is not None and t / 1000.0 > cutoff]
+    if sel is None:
+        sel = list(range(mcd.nframes))
+    sel = sel[:: max(1, a.stride)]
     if a.max_frames:
-        frames = frames[: a.max_frames]
+        sel = sel[: a.max_frames]
 
-    if ps_per_frame > 0:
-        t0 = start * ns_per_frame
-        t1 = dcd.frames * ns_per_frame
-        span = f"{t0:.1f} -> {t1:.1f} ns, {ps_per_frame:.1f} ps apart"
+    print(f"trajectory : {', '.join(mcd.segment_names())}")
+    print(f"atoms      : {mcd.natoms:,} ({how})")
+    print(f"molecules  : {nmol} x {per} atoms ({resname})")
+    seg_desc = mcd.describe()
+    if seg_desc:
+        print(f"segments   : {seg_desc}")
+    if total_ns is not None:
+        spacing = f"{ps_per_frame:.1f} ps apart" if ps_per_frame else "mixed spacing"
+        span = f"{times[sel[0]] / 1000.0:.1f} -> {total_ns:.1f} ns, {spacing}"
     else:
         span = "step information unavailable (VMD export)"
-    print(f"trajectory : {os.path.basename(traj)}")
-    print(f"atoms      : {dcd.natoms:,} ({how})")
-    print(f"molecules  : {nmol} x {per} atoms ({resname})")
-    print(f"frames     : {len(frames):,} of {dcd.frames:,}  ({span})")
-    if not frames:
+    print(f"frames     : {len(sel):,} of {mcd.nframes:,}  ({span})")
+    if not sel:
         sys.exit("no frames selected")
 
     fallback_cell = None
-    if not dcd.has_cell:
+    if not mcd.has_cell:
         if a.box:
             lens = [float(x) for x in a.box.replace(",", " ").split()]
             if len(lens) != 3:
@@ -397,8 +406,8 @@ def main(argv=None):
     n_planes = 0
 
     # --- loop ---------------------------------------------------------------
-    for k, i in enumerate(frames):
-        coords, cell = dcd.frame(i, indices)
+    for k, i in enumerate(sel):
+        coords, cell = mcd.frame(i, indices)
         if cell is None:
             cell = fallback_cell
         x = np.asarray(coords, dtype=np.float64)
@@ -476,16 +485,16 @@ def main(argv=None):
             sizes = cluster_sizes(centroids, unc, cell, cutoff, a.cluster_mode)
             for size in sizes:
                 cluster_counts[size] += 1
-            t_val = (i * ns_per_frame) if ps_per_frame > 0 else float(i)
+            t_val = times[i] / 1000.0 if times[i] is not None else float(i)
             cluster_series.append((t_val, len(sizes),
                                    max(sizes) if sizes else 0,
                                    (sum(sizes) / len(sizes)) if sizes else 0.0))
 
         n_used += 1
         if n_used % 200 == 0:
-            print(f"  ... {n_used}/{len(frames)} frames", flush=True)
+            print(f"  ... {n_used}/{len(sel)} frames", flush=True)
 
-    dcd.close()
+    mcd.close()
     avg_vol = volume_sum / n_used
     summary = []
 
@@ -602,7 +611,7 @@ def main(argv=None):
         f4 = os.path.join(outdir, "clusters_timeseries.csv")
         with open(f4, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
-            w.writerow(["time_ns" if ps_per_frame > 0 else "frame",
+            w.writerow(["time_ns" if total_ns is not None else "frame",
                         "n_clusters", "largest_cluster", "mean_cluster_size"])
             for t, nc, lg, mean in cluster_series:
                 w.writerow([f"{t:.3f}", nc, lg, f"{mean:.2f}"])
@@ -616,7 +625,7 @@ def main(argv=None):
                            f"({trend}) -> {os.path.basename(f4)}")
 
     txt = "\n".join([
-        f"trajectory : {os.path.basename(traj)}",
+        f"trajectory : {', '.join(mcd.segment_names())}",
         f"frames     : {n_used:,} (stride {a.stride})",
         f"box volume : {avg_vol:.0f} A^3 (mean)",
         "",

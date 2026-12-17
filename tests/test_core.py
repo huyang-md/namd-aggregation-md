@@ -86,6 +86,9 @@ class ToolCase(unittest.TestCase):
         self.dir = self.tmp.name
 
     def tearDown(self):
+        # run addCleanup callbacks (e.g. open Dcd handles) before the directory
+        # they live in is removed -- on Windows an open handle blocks removal
+        self.doCleanups()
         self.tmp.cleanup()
 
     def p(self, name):
@@ -208,3 +211,90 @@ class TestHelpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+class TestMultiDcd(ToolCase):
+    """Multi-segment trajectories: ordering, overlap trim, gap reporting."""
+
+    DT = 0.002  # ps per step (2 fs)
+
+    def _seg(self, name, istart, nsavc, nframes, natoms=4):
+        rng = np.random.default_rng(istart + 1)
+        frames = [rng.uniform(0, 50, (natoms, 3)) for _ in range(nframes)]
+        path = self.p(name)
+        write_dcd(path, frames, istart=istart, nsavc=nsavc)
+        return frames
+
+    def test_segments_are_ordered_and_timed_by_step(self):
+        a = self._seg("a.dcd", istart=0, nsavc=1000, nframes=3)      # steps 0,1000,2000
+        b = self._seg("b.dcd", istart=3000, nsavc=1000, nframes=3)   # steps 3000..5000
+        m = namdlib.MultiDcd([self.p("b.dcd"), self.p("a.dcd")], dt_ps=self.DT)
+        self.addCleanup(m.close)
+        self.assertEqual(m.nframes, 6)          # given out of order, still sorted
+        self.assertEqual([round(t, 6) for t in m.times_ps()],
+                         [0.0, 2.0, 4.0, 6.0, 8.0, 10.0])
+        self.assertEqual(m.dropped, [])
+        self.assertEqual(m.gaps, [])
+        # frame() reads through to the right segment
+        coords, _cell = m.frame(3)
+        self.assertTrue(np.allclose(coords, b[0], atol=1e-4))
+
+    def test_overlap_frames_are_trimmed(self):
+        self._seg("a.dcd", istart=0, nsavc=1000, nframes=3)     # covers 0..2000
+        self._seg("b.dcd", istart=1500, nsavc=1000, nframes=3)  # 1500 dropped, 2500/3500 kept
+        m = namdlib.MultiDcd([self.p("a.dcd"), self.p("b.dcd")], dt_ps=self.DT)
+        self.addCleanup(m.close)
+        self.assertEqual(m.nframes, 5)
+        self.assertEqual(m.dropped, [("b.dcd", 1)])
+        self.assertEqual(m.gaps, [])
+        self.assertAlmostEqual(m.times_ps()[-1], 3500 * self.DT, places=6)
+
+    def test_gap_between_segments_is_reported(self):
+        self._seg("a.dcd", istart=0, nsavc=1000, nframes=3)     # ends at 2000
+        self._seg("b.dcd", istart=5000, nsavc=1000, nframes=2)
+        m = namdlib.MultiDcd([self.p("a.dcd"), self.p("b.dcd")], dt_ps=self.DT)
+        self.addCleanup(m.close)
+        self.assertEqual(m.gaps, [(2000 * self.DT / 1000.0, 5000 * self.DT / 1000.0)])
+        self.assertEqual(m.nframes, 5)
+
+    def test_fully_covered_segment_is_noted_and_skipped(self):
+        self._seg("a.dcd", istart=0, nsavc=1000, nframes=5)     # covers 0..4000
+        self._seg("c.dcd", istart=1000, nsavc=1000, nframes=2)  # inside a's range
+        m = namdlib.MultiDcd([self.p("a.dcd"), self.p("c.dcd")], dt_ps=self.DT)
+        self.addCleanup(m.close)
+        self.assertEqual(m.nframes, 5)
+        self.assertEqual(m.dropped, [("c.dcd", 2)])
+
+    def test_vmd_exports_chain_in_given_order_with_frame_ps(self):
+        self._seg("v1.dcd", istart=0, nsavc=1, nframes=2)       # nsavc=1: VMD style
+        self._seg("v2.dcd", istart=0, nsavc=1, nframes=2)
+        m = namdlib.MultiDcd([self.p("v1.dcd"), self.p("v2.dcd")], dt_ps=self.DT, frame_ps=100.0)
+        self.addCleanup(m.close)
+        self.assertFalse(m.stepped)
+        self.assertEqual(m.times_ps(), [0.0, 100.0, 200.0, 300.0])
+
+    def test_mixing_stepped_and_stepless_is_rejected(self):
+        self._seg("a.dcd", istart=0, nsavc=1000, nframes=2)
+        self._seg("v.dcd", istart=0, nsavc=1, nframes=2)
+        with self.assertRaises(SystemExit):
+            namdlib.MultiDcd([self.p("a.dcd"), self.p("v.dcd")], dt_ps=self.DT)
+
+    def test_atom_count_mismatch_is_rejected(self):
+        self._seg("a.dcd", istart=0, nsavc=1000, nframes=2, natoms=4)
+        self._seg("b.dcd", istart=3000, nsavc=1000, nframes=2, natoms=8)
+        with self.assertRaises(SystemExit):
+            namdlib.MultiDcd([self.p("a.dcd"), self.p("b.dcd")], dt_ps=self.DT)
+
+    def test_describe_is_quiet_for_a_single_clean_file(self):
+        self._seg("a.dcd", istart=0, nsavc=1000, nframes=3)
+        m = namdlib.MultiDcd([self.p("a.dcd")], dt_ps=self.DT)
+        self.addCleanup(m.close)
+        self.assertEqual(m.describe(), "")
+        self.assertAlmostEqual(m.uniform_ps_per_frame(), 2.0, places=6)
+
+    def test_mixed_spacing_is_reported_as_non_uniform(self):
+        self._seg("a.dcd", istart=0, nsavc=1000, nframes=3)      # 2 ps apart
+        self._seg("b.dcd", istart=50000, nsavc=5000, nframes=2)  # 10 ps apart
+        m = namdlib.MultiDcd([self.p("a.dcd"), self.p("b.dcd")], dt_ps=self.DT)
+        self.addCleanup(m.close)
+        self.assertIsNone(m.uniform_ps_per_frame())
+        self.assertIn("gap", m.describe())
