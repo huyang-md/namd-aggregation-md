@@ -231,6 +231,132 @@ class Dcd:
             yield i, *self.frame(i, indices)
 
 
+class MultiDcd:
+    """One system's trajectory split over several DCD files, as one timeline.
+
+    Segments carrying step information (nsavc > 1) are ordered by their first
+    step, frames repeating an already-covered step are dropped (a restart
+    rewrites the boundary frame), and a hole is reported as a gap when the
+    next segment starts beyond one frame spacing of the coarser cadence --
+    i.e. when simulation time, not merely a frame, went unrecorded.
+    inspect_traj.py prints the raw coverage holes, which is the stricter view.
+    Files without step information (VMD exports) can only be chained in the
+    order given; the caller then supplies the frame spacing via frame_ps.
+
+    Attributes:
+        frames    list of (segment, local_index, time_ps or None)
+        stepped   True when every segment carries usable step numbers
+        dropped   [(basename, n_frames)] trimmed as overlap, incl. fully covered files
+        gaps      [(from_ns, to_ns)] holes between segments
+        natoms    atom count (identical across segments, enforced)
+    """
+
+    def __init__(self, paths, dt_ps=0.002, frame_ps=None):
+        if not paths:
+            raise SystemExit("no trajectory files given")
+        self.segments = [Dcd(p) for p in paths]
+        try:
+            natoms = {s.natoms for s in self.segments}
+            if len(natoms) != 1:
+                raise SystemExit(f"segments disagree on atom count: {sorted(natoms)}")
+            self.natoms = natoms.pop()
+            self.stepped = all(s.nsavc and s.nsavc > 1 for s in self.segments)
+            if not self.stepped and any(s.nsavc and s.nsavc > 1 for s in self.segments):
+                raise SystemExit("cannot mix step-carrying DCDs with VMD exports that "
+                                 "have none; analyse them separately")
+
+            self.frames = []          # (segment, local index, time_ps or None)
+            self.dropped = []
+            self.gaps = []
+            if self.stepped:
+                covered = None        # last step kept so far
+                covered_nsavc = 1     # cadence of the segment that wrote it
+                for seg in sorted(self.segments, key=lambda s: s.istart):
+                    prev_covered, prev_nsavc = covered, covered_nsavc
+                    kept = []
+                    for i in range(seg.frames):
+                        step = seg.istart + i * seg.nsavc
+                        if covered is not None and step <= covered:
+                            continue
+                        kept.append((i, step))
+                        covered = step
+                        covered_nsavc = seg.nsavc
+                    if seg.frames - len(kept):
+                        self.dropped.append((os.path.basename(seg.path),
+                                             seg.frames - len(kept)))
+                    if not kept:
+                        continue
+                    if prev_covered is not None:
+                        first = kept[0][1]
+                        # a gap means simulation time, not just one frame, went
+                        # unrecorded: the next start must sit beyond one spacing
+                        # of the coarser cadence
+                        if first > prev_covered + max(prev_nsavc, seg.nsavc):
+                            self.gaps.append((prev_covered * dt_ps / 1000.0,
+                                              first * dt_ps / 1000.0))
+                    self.frames.extend((seg, i, step * dt_ps)
+                                       for i, step in kept)
+            else:
+                k = 0
+                for seg in self.segments:
+                    for i in range(seg.frames):
+                        t = k * frame_ps if frame_ps else None
+                        self.frames.append((seg, i, t))
+                        k += 1
+        except BaseException:
+            self.close()
+            raise
+
+    # -- Dcd-compatible surface ------------------------------------------- #
+    @property
+    def nframes(self):
+        return len(self.frames)
+
+    @property
+    def has_cell(self):
+        return all(s.has_cell for s in self.segments)
+
+    def frame(self, k, indices=None):
+        """Return (coords, cell) for combined-frame index k."""
+        seg, i, _t = self.frames[k]
+        return seg.frame(i, indices)
+
+    def times_ps(self):
+        return [t for _seg, _i, t in self.frames]
+
+    def uniform_ps_per_frame(self):
+        """The common frame spacing, or None when it is mixed/unknown."""
+        ts = [t for _s, _i, t in self.frames]
+        if len(ts) < 2 or any(t is None for t in ts):
+            return None
+        diffs = {round(b - a, 9) for a, b in zip(ts, ts[1:])}
+        return diffs.pop() if len(diffs) == 1 else None
+
+    def segment_names(self):
+        return [os.path.basename(s.path) for s in self.segments]
+
+    def describe(self):
+        """One-line human summary of the merge, '' for a single clean file."""
+        if len(self.segments) < 2:
+            return ""
+        bits = [f"{len(self.segments)} files, {self.nframes:,} frames kept"]
+        if self.dropped:
+            bits.append(", ".join(f"{n} dropped from {b}" for b, n in self.dropped))
+        if self.gaps:
+            bits.append("; ".join(f"gap {a:.2f}->{b:.2f} ns" for a, b in self.gaps))
+        return ", ".join(bits)
+
+    def close(self):
+        for s in self.segments:
+            s.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 # --------------------------------------------------------------------------- #
 # Geometry / bookkeeping
 # --------------------------------------------------------------------------- #
