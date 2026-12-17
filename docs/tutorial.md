@@ -391,6 +391,19 @@ ring3         6       6/6          0.001     yes
 & $py "$S\analyze.py" --dir <体系目录> --traj 04_prod.dcd --last-ns 50
 ```
 
+### 轨迹被续跑切成几段？
+
+`--traj` 可以一次给多个文件。工具按 DCD 步号把它们拼成一条时间线：
+续跑重写的重叠帧自动裁掉、覆盖洞如实报告，`--last-ns` 按真实模拟时间选窗：
+
+```powershell
+& $py "$S\aggregate.py" --dir <体系目录> --traj 04_prod.dcd 04_prod_02.dcd --last-ns 50
+& $py "$S\analyze.py"  --dir <体系目录> --traj 03_prod.dcd 03_prod_restart.dcd --last-ns 50
+```
+
+第 ⑩ 步审计完，`inspect_traj.py` 会直接打印建议的分析命令，复制即可。
+帧时间取自 DCD 步号，续跑段的第 0 帧不再被当作 t=0。
+
 ### 输出的量
 
 | 文件 | 内容 | 验收 |
