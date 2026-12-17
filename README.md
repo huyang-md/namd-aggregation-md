@@ -29,6 +29,8 @@ python examples/demo_stacking.py
 python scripts/aggregate.py --dir examples/demo-case --traj 04_prod.dcd
 # see the aggregates in VMD: load the PSF + trajectory, then source the generated Tcl
 python scripts/aggregate.py --dir examples/demo-case --traj 04_prod.dcd --vmd-out
+# restarts split the production into segments? pass them all to one analysis
+# python scripts/aggregate.py --dir <case> --traj seg1.dcd seg2.dcd --last-ns 50
 
 # run the test suite (79 tests, synthesises its own data)
 python -m unittest discover -s tests

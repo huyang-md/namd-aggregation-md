@@ -24,6 +24,10 @@ J-aggregate, and analyze.py should find exactly that: slip angle around
 centres around 5.3 A. Then it runs scripts/analyze.py the way a user would,
 so what you see is the real tool, not a canned transcript.
 
+The trajectory is deliberately written as two files with a restart-style
+overlap, and analysed as one merged timeline -- exactly how a production
+run split across restarts is handled.
+
     python examples/demo_stacking.py   # from the repository root
 
 Requires only Python 3.10+ and numpy -- no NAMD, VMD or Packmol.
@@ -32,8 +36,8 @@ analyze.py reads its atom groups from case.json, so the demo also writes a
 minimal one (plane_groups / plane_pair / rdf_pairs) -- the same fields that
 inspect_molecule.py fills in on a real case. Play with it:
 
-    python scripts/analyze.py --dir examples/demo-stacking-case --traj 04_prod.dcd --slip-threshold 60
-    python scripts/analyze.py --dir examples/demo-stacking-case --traj 04_prod.dcd --no-rdf
+    python scripts/analyze.py --dir examples/demo-stacking-case --traj 03_prod.dcd 03_prod_restart.dcd --slip-threshold 60
+    python scripts/analyze.py --dir examples/demo-stacking-case --traj 03_prod.dcd 03_prod_restart.dcd --no-rdf
 
 Outputs land in examples/demo-stacking-case/analysis/; start with summary.txt.
 """
@@ -61,6 +65,8 @@ SLIP_XY = 4.0          # lateral slip between neighbours along x (A)
 STACK1_XYZ = (30.0, 50.0, 40.0)
 STACK2_XYZ = (70.0, 50.0, 40.0)
 N_FRAMES = 21
+SPLIT = 13             # frames in the first segment file
+REWIND = 3             # restart overlap: frames the second file rewrites
 NSAVC = 100000         # steps between frames -> 200 ps per frame (2 fs timestep)
 JITTER = 0.08          # thermal jitter, sigma in A
 SEED = 20260101
@@ -123,12 +129,13 @@ def _write_pdb(path, coords):
         fh.write("END\n")
 
 
-def _write_dcd(path, frames):
+def _write_dcd(path, frames, istart=0):
     nframes, natoms = len(frames), len(frames[0])
     title = b"synthetic stacking demo".ljust(80)
     buf = bytearray()
     buf += struct.pack("<i", 84)
-    buf += b"CORD" + struct.pack("<4i", nframes, 0, NSAVC, nframes * NSAVC) + b"\0" * (84 - 4 - 16)
+    buf += b"CORD" + struct.pack("<4i", nframes, istart, NSAVC,
+                                 istart + nframes * NSAVC) + b"\0" * (84 - 4 - 16)
     buf += struct.pack("<i", 84)
     buf += struct.pack("<i", 84) + struct.pack("<i", 1) + title + struct.pack("<i", 84)
     buf += struct.pack("<i", 4) + struct.pack("<i", natoms) + struct.pack("<i", 4)
@@ -177,7 +184,8 @@ def main():
     print(f"setup     : {N_STACKS} columns of {PER_STACK}, planes {D_PLANE} A apart, "
           f"neighbours slipped {SLIP_XY} A sideways (J-aggregate geometry)", flush=True)
     print(f"trajectory: {N_FRAMES} frames {NSAVC * 2 / 1000:.0f} ps apart "
-          f"= {N_FRAMES * NSAVC * 2 / 1000 / 1000:.1f} ns", flush=True)
+          f"= {N_FRAMES * NSAVC * 2 / 1000 / 1000:.1f} ns, written as two files "
+          f"with a {REWIND}-frame restart overlap\n", flush=True)
     print("expected  : slip angle about 49 deg (J-type), interplanar d about 3.5 A, "
           "nearest centres about 5.3 A\n", flush=True)
 
@@ -185,20 +193,26 @@ def main():
     _write_pdb(os.path.join(CASE, "ionized.pdb"), base)
     _write_case(os.path.join(CASE, "case.json"))
     frames = [base + rng.normal(0.0, JITTER, base.shape) for _ in range(N_FRAMES)]
-    _write_dcd(os.path.join(CASE, "04_prod.dcd"), frames)
+    # the second file rewinds REWIND frames, so the two overlap the way a real
+    # restart does; the analysis must trim the duplicated steps when merging
+    _write_dcd(os.path.join(CASE, "03_prod.dcd"), frames[:SPLIT], istart=0)
+    _write_dcd(os.path.join(CASE, "03_prod_restart.dcd"), frames[SPLIT - REWIND:],
+               istart=(SPLIT - REWIND) * NSAVC)
 
-    print("running scripts/analyze.py on the case:\n", flush=True)
+    print("running scripts/analyze.py on the merged timeline:\n", flush=True)
     script = os.path.join(ROOT, "scripts", "analyze.py")
-    r = subprocess.run([sys.executable, script, "--dir", CASE, "--traj", "04_prod.dcd"])
+    r = subprocess.run([sys.executable, script, "--dir", CASE,
+                        "--traj", "03_prod.dcd", "03_prod_restart.dcd"])
     if r.returncode != 0:
         sys.exit(r.returncode)
 
     print("\nnext steps -- play with the analysis on this case:")
     agg = os.path.join(ROOT, "scripts", "analyze.py")
-    print(f'  python "{agg}" --dir "{CASE}" --traj 04_prod.dcd --slip-threshold 60')
+    print(f'  python "{agg}" --dir "{CASE}" --traj 03_prod.dcd 03_prod_restart.dcd '
+          "--slip-threshold 60")
     print("      (60 deg turns the same geometry 'H-type' -- thresholds decide labels,")
     print("       which is why you must state your threshold in papers)")
-    print(f'  python "{agg}" --dir "{CASE}" --traj 04_prod.dcd --no-rdf')
+    print(f'  python "{agg}" --dir "{CASE}" --traj 03_prod.dcd 03_prod_restart.dcd --no-rdf')
     print("  outputs are in " + os.path.join(CASE, "analysis") + " -- start with summary.txt")
     return 0
 
