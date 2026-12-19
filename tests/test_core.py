@@ -298,3 +298,95 @@ class TestMultiDcd(ToolCase):
         self.addCleanup(m.close)
         self.assertIsNone(m.uniform_ps_per_frame())
         self.assertIn("gap", m.describe())
+
+
+class TestWindowCadence(unittest.TestCase):
+    """Mixed frame spacing inside a selection: detect it, thin it, or quantify it."""
+
+    FINE = [k * 0.01 for k in range(401)]            # 0 -> 4.00 ns at 10 ps
+    COARSE = [4.09 + k * 0.1 for k in range(57)]     # 4.09 -> 9.69 ns at 100 ps
+
+    def test_uniform_window(self):
+        cad = namdlib.window_cadence(self.FINE)
+        self.assertFalse(cad["mixed"])
+        self.assertEqual(cad["cadence"], 0.01)
+        self.assertEqual(namdlib.spacing_label([t * 1000 for t in self.FINE]), "10.0 ps apart")
+
+    def test_mixed_window(self):
+        t = self.FINE + self.COARSE
+        cad = namdlib.window_cadence(t)
+        self.assertTrue(cad["mixed"])
+        self.assertEqual(cad["regular"], [0.01, 0.1])
+        self.assertEqual(cad["cadence"], 0.1)
+        self.assertEqual(namdlib.spacing_label([x * 1000 for x in t]), "mixed spacing")
+
+    def test_one_junction_gap_is_not_a_weighting_problem(self):
+        # a single restart junction inside an otherwise 10 ps window
+        t = [k * 0.01 for k in range(50)] + [0.53 + k * 0.01 for k in range(50)]
+        cad = namdlib.window_cadence(t)
+        self.assertFalse(cad["mixed"])
+        self.assertEqual(cad["cadence"], 0.01)
+
+    def test_short_coarse_tail_is_not_mixed(self):
+        # one lone coarse spacing has no weight to bias anything with
+        t = [k * 0.01 for k in range(50)] + [0.59]
+        cad = namdlib.window_cadence(t)
+        self.assertFalse(cad["mixed"])
+        self.assertEqual(cad["cadence"], 0.01)
+
+    def test_labels_for_degenerate_windows(self):
+        self.assertEqual(namdlib.spacing_label([5.0]), "spacing unknown")
+        self.assertEqual(namdlib.spacing_label([0.0, 1.0, 4.0, 12.0]), "irregular spacing")
+
+    def test_thin_keeps_frames_one_cadence_apart(self):
+        t = self.FINE + self.COARSE
+        keep = namdlib.thin_to_cadence(t, 0.1, 0.01)
+        self.assertEqual(keep[-1], len(t) - 1)
+        kept = [t[k] for k in keep]
+        # 0.0, 0.1 .. 4.0 from the fine part, then every coarse frame from 4.19
+        self.assertEqual(len(keep), 41 + 56)
+        gaps = [round(b - a, 6) for a, b in zip(kept, kept[1:])]
+        self.assertEqual(sorted(set(gaps)), [0.1, 0.19])       # 4.0 -> 4.19 is the junction
+        self.assertEqual(gaps.count(0.19), 1)
+
+    def test_thin_always_keeps_the_last_frame(self):
+        t = [k * 0.01 for k in range(26)]                    # ends at 0.25
+        keep = namdlib.thin_to_cadence(t, 0.1, 0.01)
+        self.assertEqual(keep, [0, 10, 20, 25])
+
+    def test_thin_is_a_noop_without_a_cadence(self):
+        t = [0.0, 0.01, 0.02]
+        self.assertEqual(namdlib.thin_to_cadence(t, None, 0.01), [0, 1, 2])
+        self.assertEqual(namdlib.thin_to_cadence([0.0], 0.1, 0.01), [0])
+
+    def test_even_out_thins_by_default(self):
+        t = self.FINE + self.COARSE
+        keep, note = namdlib.even_out_spacing([x * 1000 for x in t], ["a"] * 401 + ["b"] * 57,
+                                              False)
+        self.assertEqual(len(keep), 97)
+        self.assertIn("10/100 ps", note)
+        self.assertIn("thinned", note)
+        self.assertIn("458 -> 97 frames", note)
+
+    def test_even_out_quantifies_the_bias_when_kept(self):
+        t = self.FINE + self.COARSE
+        keep, note = namdlib.even_out_spacing([x * 1000 for x in t], ["a"] * 401 + ["b"] * 57,
+                                              True)
+        self.assertIsNone(keep)
+        self.assertIn("kept as requested", note)
+        self.assertIn("lean toward the finely sampled part", note)
+        # the fine segment: 4.045 ns of 9.69 ns is 42% of the time, 401 of 458 frames 88%
+        self.assertIn("a covers 42% of the time with 88% of the frames", note)
+        self.assertIn("b covers 58% of the time with 12% of the frames", note)
+
+    def test_even_out_leaves_uniform_and_untimed_windows_alone(self):
+        self.assertEqual(namdlib.even_out_spacing([0.0, 1.0, 2.0], ["a"] * 3, False), (None, ""))
+        self.assertEqual(namdlib.even_out_spacing([None, None], ["a"] * 2, False), (None, ""))
+
+    def test_segment_shares_add_up(self):
+        t = self.FINE + self.COARSE
+        names = ["a"] * 401 + ["b"] * 57
+        shares = namdlib.segment_shares(t, names)
+        self.assertAlmostEqual(sum(s[1] for s in shares), 1.0, places=9)
+        self.assertAlmostEqual(sum(s[2] for s in shares), 1.0, places=9)
+        self.assertEqual([s[0] for s in shares], ["a", "b"])

@@ -133,3 +133,36 @@ class TestPlots(ToolCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestMixedCadence(ToolCase):
+    """A window mixing a 2 ps and a 20 ps segment must not be averaged frame by frame."""
+
+    def _summary(self, *extra):
+        centers = [(50.0, 50.0, 50.0), (55.0, 50.0, 50.0), (20.0, 20.0, 20.0)]
+        atoms = [(resid, "DYE", f"C{k + 1}", "C", 0.0, 12.010)
+                 for resid in range(1, 4) for k in range(8)]
+        write_psf(self.p("ionized.psf"), atoms)
+        offs = np.array([(sx * 1.25, sy * 1.25, sz * 1.25)
+                         for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
+        xyz = np.vstack([np.asarray(c) + offs for c in centers])
+        write_dcd(self.p("a.dcd"), [xyz] * 20, istart=0, nsavc=1000)        # 2 ps apart
+        write_dcd(self.p("b.dcd"), [xyz] * 10, istart=20000, nsavc=10000)   # 20 ps apart
+        rc = aggregate.main(["--dir", self.dir, "--traj", "a.dcd", "b.dcd", *extra])
+        self.assertEqual(rc, 0)
+        with open(os.path.join(self.dir, "analysis", "summary.txt"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_thinned_to_the_coarsest_cadence_by_default(self):
+        txt = self._summary()
+        self.assertIn("mixed frame spacing (2/20 ps) thinned to the coarsest cadence "
+                      "(20 ps), 30 -> 12 frames", txt)
+        self.assertIn("frames     : 12 (stride 1)", txt)
+
+    def test_keep_mixed_analyses_every_frame_and_records_the_bias(self):
+        txt = self._summary("--keep-mixed")
+        self.assertIn("frames     : 30 (stride 1)", txt)
+        self.assertIn("kept as requested", txt)
+        # 20 frames x 2 ps is 0.038 ns, 10 frames x 20 ps is 0.18 ns
+        self.assertIn("a.dcd covers 18% of the time with 67% of the frames", txt)
+        self.assertIn("b.dcd covers 82% of the time with 33% of the frames", txt)
