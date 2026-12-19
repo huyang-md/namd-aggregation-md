@@ -32,8 +32,11 @@ python scripts/aggregate.py --dir examples/demo-case --traj 04_prod.dcd --vmd-ou
 # restarts split the production into segments? pass them all to one analysis
 # python scripts/aggregate.py --dir <case> --traj seg1.dcd seg2.dcd --last-ns 50
 
-# run the test suite (94 tests, synthesises its own data)
+# run the test suite (103 tests, synthesises its own data)
 python -m unittest discover -s tests
+# second opinion: recompute the demo cases with an independent implementation built on MDAnalysis
+python -m pip install "mdanalysis>=2.7,<3"
+python examples/crosscheck_mdanalysis.py
 ```
 
 `examples/demo.py` builds 40 dye molecules in a 100 Å box — 20 pre-assembled
@@ -126,7 +129,7 @@ setx MD_TOOLS_DIR "C:\Users\<you>\AppData\Roaming\Python\Python313\Scripts"
 
 ```powershell
 python scripts/study_report.py --help
-python -m unittest discover -s tests        # 94 个测试，应全过
+python -m unittest discover -s tests        # 103 个测试，应全过
 ```
 
 ---
@@ -172,7 +175,8 @@ python "$S\analyze.py" --dir my-case --traj 04_prod.dcd --last-ns 50 --planes ri
 
 第 4a 步会在 `my-case\analysis\` 下生成：
 
-- `summary.txt` —— 人先看这个
+- `summary.txt` —— 人先看这个。它同时留一份 `aggregate_summary.txt`：第 4b 步的
+  `analyze.py` 会把自己的汇总也写成 `summary.txt` 放进同一目录，这份副本保证 4a 的不丢
 - `clusters.csv` / `clusters_timeseries.csv` —— 聚集尺寸分布与演化
 - `shape.csv` —— 最大簇的 Rg、各向异性、形状分类
 - `density_profile.csv` —— 径向密度（判断核壳结构）
@@ -181,6 +185,7 @@ python "$S\analyze.py" --dir my-case --traj 04_prod.dcd --last-ns 50 --planes ri
 第 4b 步另外生成：
 - `planes_*_nearest.csv` —— 相邻分子中心距
 - `clusters.csv` / `clusters_timeseries.csv` —— 聚集尺寸与演化
+- `analyze_summary.txt` —— `analyze.py` 自己的汇总副本（理由同上；此时 `summary.txt` 是它的）
 
 `aggregate.py` 还有两个可选输出：
 
@@ -270,7 +275,7 @@ DCD 读取器兼容：NAMD 的 6 值单元胞记录、9 值记录、以及 VMD �
 ## 7. 测试
 
 ```powershell
-python -m unittest discover -s tests        # 94 个测试
+python -m unittest discover -s tests        # 103 个测试
 ```
 
 测试不需要任何 MD 数据——DCD/PSF/PDB/XSC 都由测试自己合成。覆盖：
@@ -280,7 +285,7 @@ python -m unittest discover -s tests        # 94 个测试
 | `test_core.py` | DCD/PSF/PDB/XSC 解析、周期边界、分子解缠绕、多段轨迹合并、混合帧距抽稀 |
 | `test_generators.py` | 盒子反算、Packmol/VMD 脚本、四个 conf 的生成与回读 |
 | `test_checks.py` | conf 解析、漂移检测、`firsttimestep` 校验、可比性判定 |
-| `test_analysis.py` | 回转半径与形状分类、跨边界聚簇、簇判据 |
+| `test_analysis.py` | 回转半径与形状分类、跨边界和比半盒更长的聚簇、渗流判定、接触搜索（与穷举逐对对比）、簇判据 |
 | `test_outputs.py` | VMD 按簇着色脚本、PNG 出图（出图部分装了 matplotlib 才跑） |
 | `test_docs.py` | 编码/BOM、语法、无个人数据、每个工具的 `--help` |
 
@@ -289,9 +294,40 @@ python -m unittest discover -s tests        # 94 个测试
 - `test_unwrap_molecule_stays_in_global_frame` —— 分子解缠绕曾把每个分子重新以自身为原点，
   导致所有分子间距离作废
 - `test_gather_cluster_rejoins_across_boundary` —— 聚集体跨周期边界时 Rg 曾算出 55 Å（应为 24 Å）
+- `test_gather_cluster_keeps_a_cluster_larger_than_half_the_box_whole` —— 簇比半个盒子长时，
+  远端的分子被折到了错误的周期像上，Rg 偏大（一条真实轨迹上 46 Å，应为 38 Å）
+- `test_contact_search_finds_tip_to_tip_contacts_of_long_molecules` —— 质心预筛只用固定的 12 Å
+  余量，长分子首尾相接的接触被漏掉
+- `test_a_cluster_joined_to_its_own_image_is_reported_as_such` —— 连到自身周期像的簇
+  曾被当成普通簇报出 Rg 和形状
 - `test_import` 与 `test_hand_written_conf_is_not_drift` —— 老项目接入后不应产生误报
 
-GitHub Actions 会在每次 push 时于 Linux 上跑 Python 3.10 和 3.12（见 `.github/workflows/tests.yml`）。
+### 第二种意见：和独立实现对数
+
+`tests/` 里的测试是用工具自己的代码写文件、再用自己的代码读——能盯住回归，但证明不了
+算法本身是对的。`examples/crosscheck_mdanalysis.py` 补上这一半：
+
+```bash
+python -m pip install "mdanalysis>=2.7,<3"
+python examples/crosscheck_mdanalysis.py
+```
+
+它用 MDAnalysis 读同一批合成轨迹，用**另一套写法**重算簇大小、回转半径、形状量和堆叠
+直方图——原子对直接全搜、不做质心预筛，广度优先找簇，沿接触关系逐个分子展开簇，
+幂迭代求平面法向量——和 `scripts/` 不共享任何代码。四个算例，每一种都曾让工具出过错：
+
+| 算例 | 盯的是什么 |
+|---|---|
+| `demo-case` | 紧凑簇（基线） |
+| `crosscheck-column-case` | 比半个盒子长的离散簇：展开时远端不能被折到错误的周期像上 |
+| `crosscheck-ring-case` | 连到自身周期像的簇：必须判为 `percolating`，不能报 Rg |
+| `demo-stacking-case` | 滑移角、法向量夹角、层间距、最近邻直方图逐 bin 对数 |
+
+任何一个数字不一致，退出码就是 1。这个检查不是摆设：修复前的代码在 column 算例上
+Rg 报 29.5 Å（独立实现 27.8 Å），在 ring 算例上把贯穿盒子的网络判成"棒状"。
+
+GitHub Actions 会在每次 push 时于 Linux 和 Windows 上各跑 Python 3.10 和 3.12（见
+`.github/workflows/tests.yml`），每个任务都跑上面的测试、两个 demo 和 MDAnalysis 交叉验证。
 
 ---
 

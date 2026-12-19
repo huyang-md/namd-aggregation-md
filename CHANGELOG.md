@@ -14,11 +14,23 @@
 - `study_report.py` 自动发现 `<root>/<体系>/analysis/summary.txt`（自家工具的默认
   输出布局），不再需要手动复制汇总文件
 - CI 增加 `windows-latest`（与 ubuntu × Python 3.10/3.12）
+- `aggregate.py` 识别渗流：最大簇沿分子间的接触关系展开，若绕周期边界一圈闭合
+  （连到自己的周期像），`shape.csv` 该帧记为 `percolating`，Rg 与形状量为 `nan`，
+  `summary.txt` 增加 `PERCOLATION: ... in N of M frames` 一行；这些帧不计入平均 Rg
+  和径向密度
+- `examples/crosscheck_mdanalysis.py`：用建立在 MDAnalysis 上的独立实现重算合成算例
+  的簇大小、回转半径、形状量和堆叠直方图，与工具逐帧、逐 bin 对数，不一致则退出
+  码为 1；CI 的每个任务都跑
+- `study_report.py` 读取 `aggregate.py` 的 `shape.csv`：表下列出最大簇渗流（贯穿
+  周期盒子）的帧数与占比；某体系大部分帧都渗流时，"Largest cluster is a discrete
+  object" 这一条判为 BLOCKED
 
 ### Changed
 - 帧时间改为 DCD 步号基准：续跑段的第 0 帧不再被当作 t=0，时间轴落在真实模拟时间上
 - 混合帧距（如 10/100 ps 混采）的时间轴与 `--last-ns` 选窗按每帧真实时间计算
 - 窗口内帧距不一致时默认抽稀到最粗的帧距（每帧代表相同时间），不再按帧平均
+- 测试与 demo 合成的 PSF/DCD 改为符合标准格式：PSF 带全部段落、原子行用 CHARMM
+  的列宽，DCD 头带单元胞标志——第三方读取器（如 MDAnalysis）可以直接读这些文件
 
 ### Fixed
 - `pipeline.py --help` 在西欧区域的 Windows 控制台（cp1252）下因帮助文本里的带圈数字
@@ -26,6 +38,16 @@
   编码下必须成功）
 - 混合帧距体系下输出 CSV 报 `TypeError`（时间轴判据误用了统一帧距）
 - "mixed spacing" 标签按整条时间线而非所选窗口判断，帧距均匀的窗口被误标
+- **最大簇比半个盒子长时 Rg 偏大、形状误判**：每个分子都相对簇的第一个分子取最近
+  像，远端的分子被折到了错误的周期像上（一条真实轨迹上 39 个分子的簇有 18 个被
+  整体平移了一个盒长，Rg 报 46 Å 而不是 38 Å）。改为沿接触关系逐个分子展开
+- **接触判据漏掉长分子首尾相接的接触对**：质心预筛只用固定的 12 Å 余量，而分子的
+  原子离自身质心可达 11.8 Å（一条真实轨迹上漏掉 6–11% 的接触对）。改为按每个分子
+  自身半径给出的精确界限，`analyze.py` 的簇统计同步修正
+- **两个分析工具互相覆盖汇总**：`aggregate.py` 和 `analyze.py` 都把 `summary.txt`
+  写进 `<目录>\analysis\`，后跑的把先跑的换掉——跑完 `analyze.py` 之后，
+  `aggregate.py` 的平均 Rg、形状统计就不在了。现在各自另存一份
+  `aggregate_summary.txt` / `analyze_summary.txt`，`summary.txt` 仍是后跑的那个工具的
 
 ## [1.1.0] - 2026-11-22
 

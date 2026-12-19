@@ -260,7 +260,9 @@ and for multi-component systems the **composition** of each cluster. It also acc
 tell a uniform aggregate from a core-shell micelle or vesicle.
 
 Outputs `clusters.csv`, `clusters_timeseries.csv`, `shape.csv`, `composition.csv`
-(multi-component only), `density_profile.csv`, `summary.txt`. Two optional extras:
+(multi-component only), `density_profile.csv`, `summary.txt`. Both analysis tools write
+`summary.txt` into the same directory, so this one is also kept as `aggregate_summary.txt`
+(read that one when `analyze.py` has run since). Two optional extras:
 `--vmd-out` also writes `clusters_vmd.tcl` — source it in VMD after loading the PSF and
 trajectory to see every cluster in its own colour — and `--plots` renders the same
 numbers as PNGs when matplotlib is installed (skipped with a notice when it is not).
@@ -280,6 +282,15 @@ Two guards worth remembering: the cluster criterion is a choice (contact vs cent
 `--cutoff`), and with a percolating network the "largest cluster" can be most of the box
 without being a physical aggregate. State the criterion whenever you quote a size.
 
+**A cluster joined to its own periodic image is reported as such.** The largest cluster is
+built up along its own contacts, and if that walk closes through the box boundary the
+cluster percolates: `shape.csv` says `percolating`, its Rg and shape descriptors are `nan`
+(such an object has no size), the frame is left out of the mean Rg and the radial density,
+and `summary.txt` carries a `PERCOLATION: ... in N of M frames` line. A few such frames
+mean the aggregate touched itself across the boundary for a while — say so next to the
+mean Rg. Many mean a network or gel, which is read from the cluster fraction over time,
+not from Rg. Never average over or drop `percolating` rows silently.
+
 ### 5b. Stacking geometry — only for planar aromatic systems
 
 ```powershell
@@ -293,7 +304,8 @@ Works on a full-system or a solute-only trajectory (the atom count decides which
 solute-only file must be residue-ordered). `--traj` takes several files and merges them
 into one timeline exactly as in 5a. Outputs to `<dir>\analysis` by default:
 `rdf_<a>_<b>.csv`, `planes_<A>_<B>_angle.csv`, `planes_<A>_<B>_distance.csv`,
-`clusters.csv`, `summary.txt` — CSV on purpose, so the numbers go straight into Origin
+`clusters.csv`, `summary.txt` (also kept as `analyze_summary.txt`, for the same reason as
+in 5a) — CSV on purpose, so the numbers go straight into Origin
 or Grace.
 
 What it computes:
@@ -359,6 +371,10 @@ claim, drawn from `reference/protocol.md`:
 - `Interplanar distance <= 4 A` — median of the stacked pairs at or below 4.0 Å;
 - `Assembly has equilibrated` — no system still growing, otherwise a size ranking is
   measuring the clock rather than the chemistry;
+- `Largest cluster is a discrete object` — blocked when the largest cluster wraps around
+  the periodic box in most frames of a system (read from `aggregate.py`'s `shape.csv`);
+  a few such frames are listed above the claims instead — quote that count next to any
+  Rg;
 - `Substituent comparison` — blocked while concentration, frame spacing, run length or
   `oneFourScaling` disagree between systems.
 
@@ -379,6 +395,8 @@ that last line is BLOCKED is the mistake this command exists to prevent.
   touching molecules links the whole box, which is **not** the same claim as "one
   aggregate" — before reporting cluster sizes, state the criterion (contact vs centroid,
   the cutoff) and check `clusters_timeseries.csv` for whether it changes during the run.
+  A cluster joined to its own image is flagged directly: `percolating` in `shape.csv`,
+  counted in the `PERCOLATION:` line of `aggregate.py`'s summary.
 - Self-assembly claims split into two kinds and only one survives a concentration
   difference: stacking **motifs** (J vs H, interplanar distance, which rings pair) are
   local and comparable across concentrations; aggregate **size** and kinetics follow

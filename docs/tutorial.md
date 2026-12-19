@@ -412,7 +412,7 @@ ring3         6       6/6          0.001     yes
 
 | 文件 | 内容 | 验收 |
 |---|---|---|
-| `summary.txt` | 全部摘要 | 先看这个 |
+| `summary.txt` | 全部摘要 | 先看这个。`aggregate.py` 也写这个文件名，后跑的覆盖先跑的；各自的副本是 `aggregate_summary.txt` / `analyze_summary.txt` |
 | `rdf_*.csv` | 径向分布 | 峰位与层间距自洽 |
 | `planes_*_slip.csv` | 滑移角分布 | J 型占比 > 50% 才算"滑移堆积主导" |
 | `planes_*_stacked_d.csv` | 堆叠层间距 | 中位数应在 3.2–4.0 Å |
@@ -565,7 +565,7 @@ vmd -dispdev text -e check.tcl     # check.tcl 里 package require psfgen / solv
 | **胶束** | 聚集数分布、Rg、径向密度 | 密度在中心最高 = 实心核；聚集数分布应该窄 |
 | **囊泡** | 径向密度 | 密度剖面在 r=0 附近**低**、中间高 = 空腔 |
 | **纤维** | Rg、形状、各向异性 | rel_anisotropy 0.5–0.8 = 棒状；看它随时间是变长还是变粗 |
-| **凝胶网络** | 簇数、最大簇 | 最大簇接近全部分子且持续增长 = 渗流 |
+| **凝胶网络** | 簇数、最大簇 | 最大簇接近全部分子且持续增长 = 渗流；`shape.csv` 里大量 `percolating` 是它的直接证据 |
 | **多组分共组装** | `composition.csv` | 组成随时间漂移 = 分相；稳定 = 共组装 |
 | **π-堆叠发色团** | 另加 `analyze.py` | 见第 ⑫ 步的滑移角与层间距 |
 
@@ -576,6 +576,11 @@ vmd -dispdev text -e check.tcl     # check.tcl 里 package require psfgen / solv
 - **Rg**（回转半径）：聚集体有多大。判断紧密程度时看 Rg 与 N^(1/3) 是否同步增长。
 - **rel_anisotropy**：接近 0 = 球形；0.5–0.8 = 棒状；接近 1 = 极度拉伸。
 - **asphericity / acylindricity**：分别衡量"偏离球"和"偏离圆柱"。
+- **`percolating`**：最大簇沿分子间的接触关系绕盒子一圈，连到了自己的周期像。
+  这种"簇"不是一个有确定大小的物体，Rg 和三个形状量记为 `nan`，也不计入平均 Rg；
+  `summary.txt` 里有 `PERCOLATION: ... in N of M frames` 给出帧数。个别帧如此，说明
+  聚集体只是那段时间跨边界碰到了自己，引用平均 Rg 时注明；大部分帧如此，体系是
+  凝胶/网络，按上表"凝胶网络"一行来读，而不是报 Rg。
 
 ### 判据仍然要写明
 
