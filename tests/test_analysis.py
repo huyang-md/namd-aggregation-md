@@ -5,9 +5,12 @@ import unittest
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+sys.path.insert(0, HERE)
 import aggregate  # noqa: E402
 import analyze  # noqa: E402
+from test_core import ToolCase, write_dcd, write_psf  # noqa: E402
 
 
 class TestGyration(unittest.TestCase):
@@ -59,18 +62,118 @@ class TestPeriodic(unittest.TestCase):
         # two molecules, one at x=2 and one at x=98: 4 A apart through the boundary
         m0 = np.array([[2.0, 50.0, 50.0], [3.0, 50.0, 50.0]])
         m1 = np.array([[98.0, 50.0, 50.0], [99.0, 50.0, 50.0]])
-        pts = aggregate.gather_cluster([m0, m1], [0, 1], cell)
+        pts, percolating = aggregate.gather_cluster([m0, m1], [0, 1], cell)
         span = pts.max(axis=0) - pts.min(axis=0)
         self.assertLess(float(span[0]), 10.0, "molecules were not brought together")
         rg, *_ = aggregate.gyration(pts)
         self.assertLess(rg, 10.0)
+        self.assertFalse(percolating)
 
     def test_gather_cluster_keeps_separate_clusters_apart(self):
         cell = np.diag([100.0, 100.0, 100.0])
         m0 = np.array([[10.0, 10.0, 10.0]])
         m1 = np.array([[60.0, 60.0, 60.0]])
-        pts = aggregate.gather_cluster([m0, m1], [0, 1], cell)
+        pts, _ = aggregate.gather_cluster([m0, m1], [0, 1], cell)
         self.assertGreater(float(np.linalg.norm(pts[1] - pts[0])), 30.0)
+
+    def test_gather_cluster_keeps_a_cluster_larger_than_half_the_box_whole(self):
+        """Found by cross-validating against an independent implementation.
+
+        Placing every molecule relative to the first member folds the far end of
+        a cluster that reaches beyond half the box onto the wrong image; on a real
+        trajectory 18 of 39 molecules were folded by a full box length, and the
+        radius of gyration came out 46 A instead of 38 A.
+        """
+        cell = np.diag([100.0, 100.0, 100.0])
+        # a straight column of 21 molecules 4 A apart, 10 -> 90 A: the far end is
+        # 80 A from the first molecule, well beyond the half box of 50 A
+        mols = [np.array([[10.0 + 4.0 * k, 50.0, 50.0]]) for k in range(21)]
+        links = [(k, k + 1) for k in range(20)]
+        pts, percolating = aggregate.gather_cluster(mols, list(range(21)), cell, links)
+        xs = pts[:, 0]
+        self.assertFalse(percolating, "an open column is not joined to its own image")
+        self.assertTrue(np.allclose(np.diff(xs), 4.0), "column is not straight after unwrapping")
+        self.assertAlmostEqual(float(xs.max() - xs.min()), 80.0, places=6)
+        rg, *_ = aggregate.gyration(pts)
+        # 21 equally spaced points a distance h apart: variance h^2 (n^2 - 1) / 12
+        self.assertAlmostEqual(rg, 4.0 * np.sqrt((21.0 ** 2 - 1.0) / 12.0), places=6)
+
+    def test_gather_cluster_flags_a_cluster_joined_to_its_own_image(self):
+        cell = np.diag([100.0, 100.0, 100.0])
+        # 25 molecules 4 A apart all around the box: the last is 4 A from the image of the first
+        mols = [np.array([[4.0 * k, 50.0, 50.0]]) for k in range(25)]
+        links = [(k, k + 1) for k in range(24)] + [(24, 0)]
+        _pts, percolating = aggregate.gather_cluster(mols, list(range(25)), cell, links)
+        self.assertTrue(percolating, "a contact graph with a cycle around the box percolates")
+
+
+class TestContactSearch(unittest.TestCase):
+    def test_contact_search_finds_tip_to_tip_contacts_of_long_molecules(self):
+        """The centroid pre-filter must be an exact bound, not a fixed margin.
+
+        Two long molecules touching end to end have their centroids further apart
+        than cutoff + 12 A; a fixed 12 A margin lost 6-11 % of the touching pairs
+        on real trajectories.
+        """
+        cell = np.diag([100.0, 100.0, 100.0])
+        # two 18 A long molecules end to end: nearest atoms 3.5 A apart, centroids 21.5 A
+        a = np.array([[1.0, 50.0, 50.0], [19.0, 50.0, 50.0]])
+        b = np.array([[22.5, 50.0, 50.0], [40.5, 50.0, 50.0]])
+        labels = aggregate.cluster_labels([a, b], cell, cutoff=4.0, mode="contact")
+        self.assertEqual(labels[0], labels[1])
+        # the same criterion in analyze.py
+        self.assertEqual(analyze.cluster_sizes([a, b], cell, 4.0, "contact"), [2])
+        # a third molecule whose nearest atom is 4.5 A away stays separate
+        c = np.array([[45.0, 50.0, 50.0], [63.0, 50.0, 50.0]])
+        labels = aggregate.cluster_labels([a, b, c], cell, cutoff=4.0, mode="contact")
+        self.assertEqual(labels[0], labels[1])
+        self.assertNotEqual(labels[1], labels[2])
+
+    def test_contact_search_matches_a_brute_force_search(self):
+        rng = np.random.default_rng(7)
+        cell = np.diag([60.0, 60.0, 60.0])
+        # 40 elongated two-atom molecules scattered at random: every pair checked directly
+        centres = rng.uniform(0.0, 60.0, (40, 3))
+        axes = rng.normal(size=(40, 3))
+        axes /= np.linalg.norm(axes, axis=1)[:, None]
+        mols = [np.array([c - 9.0 * ax, c + 9.0 * ax]) for c, ax in zip(centres, axes)]
+        labels = aggregate.cluster_labels(mols, cell, cutoff=4.0, mode="contact")
+        touched = np.zeros((40, 40), dtype=bool)
+        for i in range(40):
+            for j in range(i + 1, 40):
+                d = mols[i][:, None, :] - mols[j][None, :, :]
+                d -= np.round(d / 60.0) * 60.0
+                touched[i, j] = np.sqrt((d ** 2).sum(axis=2)).min() <= 4.0
+        # transitive closure by repeated sweeps, with no pre-filter of any kind
+        reach = (touched | touched.T).astype(np.uint8)
+        for _ in range(40):
+            reach = ((reach @ reach) > 0).astype(np.uint8) | reach
+        reach = reach.astype(bool)
+        for i in range(40):
+            for j in range(i + 1, 40):
+                self.assertEqual(labels[i] == labels[j], bool(reach[i, j]), (i, j))
+
+
+class TestPercolationReported(ToolCase):
+    def test_a_cluster_joined_to_its_own_image_is_reported_as_such(self):
+        # 25 one-atom molecules 4 A apart all around a 100 A box
+        atoms = [(k + 1, "DYE", "C1", "C", 0.0, 12.010) for k in range(25)]
+        write_psf(self.p("ionized.psf"), atoms)
+        frame = np.array([[4.0 * k, 50.0, 50.0] for k in range(25)], dtype=np.float32)
+        write_dcd(self.p("t.dcd"), [frame, frame])
+        rc = aggregate.main(["--dir", self.dir, "--traj", "t.dcd"])
+        self.assertEqual(rc, 0)
+        with open(os.path.join(self.dir, "analysis", "summary.txt"), encoding="utf-8") as fh:
+            summary = fh.read()
+        self.assertIn("PERCOLATION: the largest cluster wraps around the periodic box in "
+                      "2 of 2 frames", summary)
+        self.assertIn("not defined, the cluster percolates in every frame", summary)
+        self.assertNotIn("radial density peaks", summary)
+        self.assertIn("shape of the largest cluster: percolating 2", summary)
+        with open(os.path.join(self.dir, "analysis", "shape.csv"), encoding="utf-8") as fh:
+            rows = fh.read().splitlines()[1:]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r.endswith(",percolating") and ",nan," in r for r in rows))
 
 
 class TestClustering(unittest.TestCase):

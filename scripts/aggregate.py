@@ -49,7 +49,7 @@ import argparse
 import csv
 import os
 import sys
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 
 import numpy as np
 
@@ -93,9 +93,42 @@ def index_map(dcd, psf_natoms, molecules):
 # --------------------------------------------------------------------------- #
 # clustering
 # --------------------------------------------------------------------------- #
-def cluster_labels(coords_by_mol, cell, cutoff, mode):
-    """Union-find over molecules; returns a label array (one per molecule)."""
-    n = len(coords_by_mol)
+def molecule_reach(coords_by_mol, cents):
+    """Bounding radius of each molecule: its farthest atom from its centroid."""
+    return np.array([float(np.sqrt(((c - k) ** 2).sum(axis=1)).max())
+                     for c, k in zip(coords_by_mol, cents)])
+
+
+def linking_pairs(coords_by_mol, cell, cutoff, mode):
+    """(i, j) pairs, i < j, that belong to one cluster under the criterion.
+
+    In contact mode two molecules are compared atom by atom only when their
+    centroids are no further apart than the cutoff plus both bounding radii.
+    That is an exact bound -- two atoms cannot be within the cutoff if the
+    centroids are further -- so the tip-to-tip contact of two long molecules is
+    never lost. A fixed margin does lose those: on real trajectories 6-11 % of
+    the touching pairs had their centroids more than 12 A apart.
+    """
+    cents = np.array([c.mean(axis=0) for c in coords_by_mol])
+    delta = cents[:, None, :] - cents[None, :, :]
+    delta = namdlib.minimum_image(delta, cell)
+    cdist = np.linalg.norm(delta, axis=2)
+    if mode == "centroid":
+        rows, cols = np.where(np.triu(cdist <= cutoff, k=1))
+        return [(int(i), int(j)) for i, j in zip(rows, cols)]
+    reach = molecule_reach(coords_by_mol, cents)
+    rows, cols = np.where(np.triu(cdist <= cutoff + reach[:, None] + reach[None, :], k=1))
+    links = []
+    for i, j in zip(rows, cols):
+        d = coords_by_mol[i][:, None, :] - coords_by_mol[j][None, :, :]
+        d = namdlib.minimum_image(d, cell)
+        if float(np.sqrt((d ** 2).sum(axis=2)).min()) <= cutoff:
+            links.append((int(i), int(j)))
+    return links
+
+
+def labels_from_links(n, links):
+    """Union-find over the linking pairs; returns a label array (one per molecule)."""
     parent = list(range(n))
 
     def find(i):
@@ -104,26 +137,17 @@ def cluster_labels(coords_by_mol, cell, cutoff, mode):
             i = parent[i]
         return i
 
-    def union(i, j):
+    for i, j in links:
         ri, rj = find(i), find(j)
         if ri != rj:
             parent[rj] = ri
-
-    cents = np.array([c.mean(axis=0) for c in coords_by_mol])
-    d = cents[:, None, :] - cents[None, :, :]
-    d = namdlib.minimum_image(d, cell)
-    cdist = np.linalg.norm(d, axis=2)
-    rows, cols = np.where(np.triu(cdist < cutoff + (12.0 if mode == "contact" else 0.0), k=1))
-    for i, j in zip(rows, cols):
-        if mode == "centroid":
-            if cdist[i, j] <= cutoff:
-                union(i, j)
-            continue
-        delta = coords_by_mol[i][:, None, :] - coords_by_mol[j][None, :, :]
-        delta = namdlib.minimum_image(delta, cell)
-        if float(np.sqrt((delta ** 2).sum(axis=2)).min()) <= cutoff:
-            union(i, j)
     return np.array([find(i) for i in range(n)])
+
+
+def cluster_labels(coords_by_mol, cell, cutoff, mode):
+    """Label array, one per molecule; molecules of one cluster share a label."""
+    return labels_from_links(len(coords_by_mol),
+                             linking_pairs(coords_by_mol, cell, cutoff, mode))
 
 
 def group_by_label(labels):
@@ -136,20 +160,56 @@ def group_by_label(labels):
 # --------------------------------------------------------------------------- #
 # shape
 # --------------------------------------------------------------------------- #
-def gather_cluster(mol_xyz, members, cell):
-    """Collect a cluster's atoms in a mutually consistent frame.
+def gather_cluster(mol_xyz, members, cell, links=()):
+    """Atoms of one cluster in a mutually consistent frame, and whether it percolates.
 
-    Each molecule is already whole internally, but two molecules in the same cluster can
-    still sit on opposite sides of the periodic boundary. Shift every molecule by the
-    minimum-image difference of its centroid from the first member's centroid.
+    Each molecule is already whole internally, but two molecules in the same
+    cluster can still sit on opposite sides of the periodic boundary. Given the
+    cluster's contacts, molecules are placed by walking the contact graph
+    outwards from the first member, each at the image whose displacement from
+    the molecule it was reached through is the minimum-image vector of that
+    contact. Placing every molecule relative to the first member instead folds
+    the far side of any cluster larger than half the box onto the wrong image,
+    and its radius of gyration and shape come out wrong.
+
+    Without `links` every member is placed relative to the first member, which
+    is right only for a cluster smaller than half the box.
+
+    Returns (points, percolating). A cluster percolates when one of its contacts
+    joins two molecules that are not mutual minimum images in this arrangement:
+    the contact graph then has a cycle winding around the box, the cluster is
+    joined to its own periodic image, and it is a network rather than a
+    discrete object.
     """
-    ref = mol_xyz[members[0]].mean(axis=0)
-    out = []
-    for m in members:
-        c = mol_xyz[m].mean(axis=0)
-        shift = ref + namdlib.minimum_image(c - ref, cell) - c
-        out.append(mol_xyz[m] + shift)
-    return np.concatenate(out)
+    members = list(members)
+    cents = [m.mean(axis=0) for m in mol_xyz]
+
+    def mic(v):
+        return namdlib.minimum_image(v, cell)
+
+    inside = set(members)
+    adj = defaultdict(list)
+    for i, j in links:
+        adj[i].append(j)
+        adj[j].append(i)
+    root = members[0]
+    placed = {root: mol_xyz[root]}
+    queue = deque([root])
+    while queue:
+        k = queue.popleft()
+        ck = placed[k].mean(axis=0)
+        for nb in adj[k]:
+            if nb in placed or nb not in inside:
+                continue
+            placed[nb] = mol_xyz[nb] + (ck + mic(cents[nb] - cents[k]) - cents[nb])
+            queue.append(nb)
+    percolating = any(
+        np.linalg.norm(placed[j].mean(axis=0) - placed[i].mean(axis=0)
+                       - mic(cents[j] - cents[i])) > 1e-6
+        for i, j in links if i in placed and j in placed)
+    ref = cents[root]
+    out = [placed.get(m, mol_xyz[m] + (ref + mic(cents[m] - ref) - cents[m])) for m in members]
+    return np.concatenate(out), bool(percolating)
 
 
 def gyration(atoms_xyz):
@@ -425,6 +485,7 @@ def main(argv=None):
     dens = np.zeros(len(shell_edges) - 1)
     dens_frames = 0
     charge_state = Counter()
+    n_percolating = 0
 
     offsets = np.concatenate([[0], np.cumsum(per)])
     vmd_labels = None
@@ -437,7 +498,8 @@ def main(argv=None):
         mol_xyz = [x[offsets[m]:offsets[m + 1]] for m in range(nmol)]
         mol_xyz = [namdlib.unwrap_molecule(c, cell) for c in mol_xyz]
 
-        labels = cluster_labels(mol_xyz, cell, a.cutoff, a.mode)
+        links = linking_pairs(mol_xyz, cell, a.cutoff, a.mode)
+        labels = labels_from_links(nmol, links)
         groups = group_by_label(labels)
         if k == len(sel) - 1:
             vmd_labels = labels
@@ -450,15 +512,20 @@ def main(argv=None):
 
         # largest cluster: shape + composition + radial density
         big = groups[0]
-        pts = gather_cluster(mol_xyz, big, cell)
+        pts, percolating = gather_cluster(mol_xyz, big, cell, links)
         rg, asp, acyl, kappa2, shape = gyration(pts)
+        if percolating:
+            # a network joined to its own periodic image has no size or shape
+            n_percolating += 1
+            rg = asp = acyl = kappa2 = float("nan")
+            shape = "percolating"
         shape_rows.append((t_val, len(big), rg, asp, acyl, kappa2, shape))
 
         if multi:
             counts = Counter(molecules[m][0][0] for m in big)
             comp_rows.append((t_val, len(big), dict(counts)))
 
-        if not a.no_density and len(big) >= 2:
+        if not a.no_density and len(big) >= 2 and not percolating:
             centre = pts.mean(axis=0)
             delta = pts - centre
             delta = namdlib.minimum_image(delta, cell)
@@ -536,6 +603,7 @@ def main(argv=None):
     # ---- summary ---------------------------------------------------------
     sizes_flat = [r[2] for r in series]        # r[2] is the largest cluster size
     rgs = [r[2] for r in shape_rows]
+    sized = [r for r in rgs if r == r]         # frames where the cluster is a discrete object
     shapes = Counter(r[6] for r in shape_rows)
     q = max(1, len(series) // 4)
     first_mean = np.mean([r[3] for r in series[:q]])
@@ -543,6 +611,14 @@ def main(argv=None):
     trend = ("growing" if last_mean > first_mean * 1.15
              else "shrinking" if last_mean < first_mean * 0.85 else "stable")
 
+    if sized:
+        rg_line = (f"radius of gyration of the largest cluster: mean {np.mean(sized):.2f} A, "
+                   f"last {sized[-1]:.2f} A"
+                   + (f"  ({len(sized)} of {total_frames} frames, see PERCOLATION)"
+                      if n_percolating else ""))
+    else:
+        rg_line = ("radius of gyration of the largest cluster: not defined, "
+                   "the cluster percolates in every frame")
     lines = [
         f"trajectory : {', '.join(mcd.segment_names())}",
         f"frames     : {total_frames:,} (stride {a.stride})",
@@ -553,10 +629,16 @@ def main(argv=None):
         f"largest cluster : mean {np.mean(sizes_flat):.1f}, max {max(sizes_flat)}, "
         f"final {sizes_flat[-1]} of {nmol} molecules",
         f"mean cluster    : {first_mean:.1f} -> {last_mean:.1f} molecules ({trend})",
-        f"radius of gyration of the largest cluster: mean {np.mean(rgs):.2f} A, "
-        f"last {rgs[-1]:.2f} A",
+        rg_line,
         f"shape of the largest cluster: " + ", ".join(f"{k} {v}" for k, v in shapes.most_common()),
     ]
+    if n_percolating:
+        lines.append(
+            f"PERCOLATION: the largest cluster wraps around the periodic box in "
+            f"{n_percolating} of {total_frames} frames -- it is a contact network joined "
+            "to its own image, not a discrete aggregate, so its Rg, shape and radial "
+            "density are not reported there and its size is not an aggregate size. "
+            "Try --mode centroid or a smaller --cutoff.")
     if dens_frames:
         peak = float(mid[int(np.argmax(density))])
         lines.append(f"radial density peaks at {peak:.1f} A from the cluster centre "
