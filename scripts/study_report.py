@@ -27,6 +27,7 @@ Combines three things that must agree before a substituent comparison means anyt
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -45,6 +46,16 @@ RE_CLUST = re.compile(r"clusters \(cutoff ([\d.]+) A, (\w+)\): ([\d.]+)% of fram
                       r"clusters, largest ever (\d+) molecules")
 RE_TREND = re.compile(r"assembly trend: mean cluster ([\d.]+) -> ([\d.]+) molecules \((\w+)\)")
 RE_SANITY = re.compile(r"SANITY FAIL")
+
+
+def read_percolation(analysis_dir):
+    """(frames, percolating frames) from aggregate.py's shape.csv, or None without one."""
+    path = os.path.join(analysis_dir, "shape.csv")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        shapes = [row.get("shape") for row in csv.DictReader(fh)]
+    return len(shapes), sum(1 for s in shapes if s == "percolating")
 
 
 def read_metrics(analysis_dir):
@@ -70,6 +81,9 @@ def read_metrics(analysis_dir):
         m["cluster_first"] = float(hit.group(1))
         m["cluster_last"] = float(hit.group(2))
         m["trend"] = hit.group(3)
+    percolation = read_percolation(analysis_dir)
+    if percolation:
+        m["shape_frames"], m["percolating_frames"] = percolation
     m["sanity_failed"] = bool(RE_SANITY.search(txt))
     return m
 
@@ -147,6 +161,17 @@ def main(argv=None):
               f"{m.get('cluster_largest', '-'):>9}"
               f"{m.get('trend', '-'):>9}")
 
+    # ---- percolation ---------------------------------------------------------
+    percolating = {s["name"]: metrics[s["name"]] for s in systems
+                   if metrics.get(s["name"]) and metrics[s["name"]].get("percolating_frames")}
+    if percolating:
+        print("\npercolation (from aggregate.py's shape.csv):")
+        for name, m in percolating.items():
+            n, tot = m["percolating_frames"], m["shape_frames"]
+            print(f"  {name}: the largest cluster wraps around the periodic box in {n} of "
+                  f"{tot} frames ({n / tot:.1%}); its Rg and shape are averaged over the "
+                  f"other frames -- say so next to any size you quote")
+
     # ---- claims -------------------------------------------------------------
     claims = []
 
@@ -170,6 +195,15 @@ def main(argv=None):
         if sanity:
             claims.append(("Analysis geometry is physical", BAD,
                            f"sanity check failed in {', '.join(sanity)}"))
+        # a cluster joined to its own periodic image is a network, not an aggregate
+        network = [s["name"] for s in systems
+                   if metrics[s["name"]].get("percolating_frames", 0) * 2
+                   >= metrics[s["name"]].get("shape_frames", 0) > 0]
+        if network:
+            claims.append(("Largest cluster is a discrete object", BAD,
+                           "it wraps around the periodic box in most frames of "
+                           + ", ".join(network) + ": a network, whose size is not an "
+                           "aggregate size"))
     else:
         missing = [s["name"] for s in systems if not metrics.get(s["name"])]
         claims.append(("J-type / distance measured", UNK,
