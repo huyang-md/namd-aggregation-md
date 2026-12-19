@@ -1,4 +1,7 @@
-"""Output artefacts: the VMD colouring script and the optional PNG plots."""
+"""Output artefacts: the VMD colouring script, the optional PNG plots, the summaries."""
+import contextlib
+import io
+import json
 import os
 import sys
 import unittest
@@ -10,6 +13,7 @@ sys.path.insert(0, HERE)                                   # reuse the synthetic
 sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
 
 import aggregate  # noqa: E402
+import analyze  # noqa: E402
 import study_report  # noqa: E402
 from test_core import ToolCase, write_dcd, write_psf  # noqa: E402
 
@@ -166,3 +170,87 @@ class TestMixedCadence(ToolCase):
         # 20 frames x 2 ps is 0.038 ns, 10 frames x 20 ps is 0.18 ns
         self.assertIn("a.dcd covers 18% of the time with 67% of the frames", txt)
         self.assertIn("b.dcd covers 82% of the time with 33% of the frames", txt)
+
+
+class TestSummariesKeptApart(ToolCase):
+    """Both analysis tools write summary.txt into <dir>/analysis; neither run may take
+    the other's summary away."""
+
+    def _case(self):
+        centers = [(50.0, 50.0, 50.0), (55.0, 50.0, 50.0), (20.0, 20.0, 20.0)]
+        atoms = [(resid, "DYE", f"C{k + 1}", "C", 0.0, 12.010)
+                 for resid in range(1, 4) for k in range(8)]
+        write_psf(self.p("ionized.psf"), atoms)
+        offs = np.array([(sx * 1.25, sy * 1.25, sz * 1.25)
+                         for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
+        xyz = np.vstack([np.asarray(c) + offs for c in centers])
+        write_dcd(self.p("t.dcd"), [xyz] * 3)
+        # C1..C4 share one face of the cube, so they are a flat ring for analyze.py
+        case = {"name": "sys", "psf": "ionized.psf", "pdb": "ionized.pdb", "ligand_resname": "DYE",
+                "timestep_fs": 2.0,
+                "analysis": {"plane_groups": {"ring1": ["C1", "C2", "C3", "C4"]},
+                             "plane_pair": ["ring1", "ring1"], "rdf_pairs": [],
+                             "cluster_cutoff_A": 4.0}}
+        with open(self.p("case.json"), "w", encoding="utf-8") as fh:
+            json.dump(case, fh)
+
+    def _read(self, name):
+        with open(os.path.join(self.dir, "analysis", name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_the_second_tool_leaves_the_first_summary_intact(self):
+        self._case()
+        self.assertEqual(aggregate.main(["--dir", self.dir, "--traj", "t.dcd"]), 0)
+        first = self._read("summary.txt")
+        self.assertIn("radius of gyration", first)
+        self.assertEqual(analyze.main(["--dir", self.dir, "--traj", "t.dcd"]), 0)
+        self.assertEqual(self._read("aggregate_summary.txt"), first)
+        self.assertEqual(self._read("analyze_summary.txt"), self._read("summary.txt"))
+        self.assertIn("slip angle", self._read("summary.txt"))
+        self.assertNotIn("radius of gyration", self._read("summary.txt"))
+
+
+class TestPercolationInStudyReport(ToolCase):
+    """study_report reads the percolating frames out of aggregate.py's shape.csv."""
+
+    SUMMARY = ("slip angle: mean 20.0 deg, J-type (> 32 deg) 90.0%\n"
+               "stacked pairs (lateral <= 6.0 A, |d| <= 8.0 A): interplanar d median 3.5 A, "
+               "mean 3.6 A, 90.0% within 4 A\n"
+               "nearest neighbour: median 5.2 A, mean 5.3 A\n"
+               "clusters (cutoff 4.0 A, contact): 100.0% of frames have clusters, "
+               "largest ever 20 molecules\n"
+               "assembly trend: mean cluster 5.0 -> 6.0 molecules (stable)\n")
+
+    def _report(self, shapes):
+        d = os.path.join(self.dir, "sys")
+        os.makedirs(os.path.join(d, "analysis"))
+        write_psf(os.path.join(d, "ionized.psf"), [(1, "LIG", "C1", "C", 0.0, 12.010)])
+        with open(os.path.join(d, "analysis", "summary.txt"), "w", encoding="utf-8") as fh:
+            fh.write(self.SUMMARY)
+        if shapes is not None:
+            with open(os.path.join(d, "analysis", "shape.csv"), "w", encoding="utf-8") as fh:
+                fh.write("time_ns,largest_cluster,Rg_A,asphericity,acylindricity,"
+                         "rel_anisotropy,shape\n")
+                for k, s in enumerate(shapes):
+                    fh.write(f"{float(k)},5,6.0,0.1,0.1,0.05,{s}\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = study_report.main(["--root", self.dir])
+        return rc, buf.getvalue()
+
+    def test_a_few_percolating_frames_are_reported_and_do_not_block(self):
+        rc, out = self._report(["rod"] * 8 + ["percolating"] * 2)
+        self.assertEqual(rc, 0)
+        self.assertIn("wraps around the periodic box in 2 of 10 frames (20.0%)", out)
+        self.assertNotIn("Largest cluster is a discrete object", out)
+
+    def test_a_cluster_that_percolates_most_of_the_time_blocks_the_size_claim(self):
+        rc, out = self._report(["percolating"] * 6 + ["rod"] * 4)
+        self.assertEqual(rc, 2)
+        self.assertIn("[BLOCKED] Largest cluster is a discrete object", out)
+        self.assertIn("wraps around the periodic box in 6 of 10 frames (60.0%)", out)
+
+    def test_without_shape_csv_nothing_is_claimed_about_percolation(self):
+        rc, out = self._report(None)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("percolation", out)

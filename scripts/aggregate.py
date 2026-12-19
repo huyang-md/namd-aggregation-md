@@ -38,7 +38,9 @@ Outputs (CSV, Origin/Grace friendly):
     shape.csv                 per-frame size, Rg and shape descriptors of the largest cluster
     composition.csv           molecule-type make-up of each cluster (multi-component only)
     density_profile.csv       radial density of solute around the largest cluster's centre
-    summary.txt               human summary
+    summary.txt               human summary; the same text is kept as aggregate_summary.txt,
+                              because analyze.py writes its own summary.txt into the same
+                              directory when both tools run on one system
 Optional extras:
     clusters_vmd.tcl          --vmd-out: VMD script colouring molecules by cluster
     *.png                     --plots: distribution / timeseries / Rg / density (matplotlib)
@@ -647,8 +649,11 @@ def main(argv=None):
         lines.append("composition: see composition.csv (molecule types in the largest cluster)")
 
     txt = "\n".join(lines)
-    with open(os.path.join(outdir, "summary.txt"), "w", encoding="utf-8") as fh:
-        fh.write(txt + "\n")
+    # analyze.py writes its own summary.txt into the same directory; the tool-named copy
+    # is what survives when both tools run on one system
+    for name in ("summary.txt", "aggregate_summary.txt"):
+        with open(os.path.join(outdir, name), "w", encoding="utf-8") as fh:
+            fh.write(txt + "\n")
     print("\n" + txt)
     print(f"\nwrote {outdir}")
     return 0

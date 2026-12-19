@@ -21,7 +21,9 @@ Three measurements, matching the J-aggregation paper's figures:
   * interplanar angle and distance between two aromatic plane groups
   * aggregate size distribution from a contact criterion
 
-Outputs CSV files (Origin/Grace friendly) plus a text summary.
+Outputs CSV files (Origin/Grace friendly) plus a text summary, summary.txt. The same
+text is kept as analyze_summary.txt: aggregate.py writes its own summary.txt into the
+same directory when both tools run on one system.
 
     python analyze.py --dir <dir> --traj 04_prod_02.dcd --last-ns 50
     python analyze.py --dir <dir> --traj 04_prod.dcd 04_prod_final.dcd --last-ns 50
@@ -619,8 +621,11 @@ def main(argv=None):
         "",
         *summary,
     ])
-    with open(os.path.join(outdir, "summary.txt"), "w", encoding="utf-8") as fh:
-        fh.write(txt + "\n")
+    # aggregate.py writes its own summary.txt into the same directory; the tool-named
+    # copy is what survives when both tools run on one system
+    for name in ("summary.txt", "analyze_summary.txt"):
+        with open(os.path.join(outdir, name), "w", encoding="utf-8") as fh:
+            fh.write(txt + "\n")
     print("\n" + txt)
     print(f"\nwrote {outdir}")
     return 0
