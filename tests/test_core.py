@@ -22,7 +22,12 @@ def write_dcd(path, coords_list, istart=0, nsavc=1000, title="synthetic"):
     tl = 4 + 80
     buf = bytearray()
     buf += struct.pack("<i", 84)
-    buf += b"CORD" + struct.pack("<4i", nframes, istart, nsavc, istart + nframes * nsavc) + b"\0" * (84 - 4 - 16)
+    # the control block as NAMD writes it: icntrl[10] = 1 says every frame carries a
+    # unit cell and icntrl[19] = 24 marks the current title layout. Left at zero they
+    # make strict readers such as MDAnalysis take the file for an old-style DCD and
+    # reject it.
+    buf += b"CORD" + struct.pack("<20i", nframes, istart, nsavc, istart + nframes * nsavc,
+                                 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 24)
     buf += struct.pack("<i", 84)
     buf += struct.pack("<i", tl) + struct.pack("<i", 1) + titles + struct.pack("<i", tl)
     buf += struct.pack("<i", 4) + struct.pack("<i", natoms) + struct.pack("<i", 4)
@@ -45,8 +50,11 @@ def write_psf(path, atoms, bonds=()):
         fh.write("PSF\n\n       1 !NTITLE\n REMARKS synthetic\n\n")
         fh.write(f"{len(atoms):8d} !NATOM\n")
         for i, (resid, resname, name, atype, q, m) in enumerate(atoms, 1):
-            fh.write(f"{i:8d} S       {resid:4d} {resname:<4s} {name:<4s} {atype:<4s} "
-                     f"{q:10.6f} {m:10.4f}           0\n")
+            # CHARMM's standard column layout (I8,1X,A4,1X,A4,1X,A4,1X,A4,1X,A4,1X,
+            # 2G14.6,I8): readers that cut the line by column, such as MDAnalysis,
+            # get the right fields, and NAMD, which splits on whitespace, accepts it
+            fh.write(f"{i:8d} {'S':<4s} {resid:4d} {resname:<4s} {name:<4s} {atype:<4s} "
+                     f"{q:14.6f}{m:14.4f}{0:8d}\n")
         fh.write(f"\n{len(bonds):8d} !NBOND\n")
         line = []
         for a, b in bonds:
@@ -56,6 +64,10 @@ def write_psf(path, atoms, bonds=()):
                 line = []
         if line:
             fh.write("".join(line) + "\n")
+        # every PSF section in its standard order, even the empty ones: strict
+        # readers such as MDAnalysis stop at the first missing section
+        fh.write("\n       0 !NTHETA: angles\n")
+        fh.write("\n       0 !NPHI: dihedrals\n")
         fh.write("\n       0 !NIMPHI: impropers\n")
         fh.write("\n       0 !NDON: donors\n")
         fh.write("\n       0 !NACC: acceptors\n")
