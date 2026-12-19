@@ -334,6 +334,10 @@ def parse_args(argv=None):
     p.add_argument("--shell", type=float, default=0.5, help="radial density shell width in A")
     p.add_argument("--rmax", type=float, default=30.0, help="radial density max distance in A")
     p.add_argument("--no-density", action="store_true")
+    p.add_argument("--keep-mixed", action="store_true",
+                   help="analyse every frame even when the selected window mixes frame "
+                        "spacings; per-frame averages then lean toward the finely sampled "
+                        "part (default: thin the window to its coarsest cadence)")
     p.add_argument("--vmd-out", nargs="?", const="clusters_vmd.tcl",
                    help="also write a VMD Tcl script that colours molecules by cluster "
                         "(optional file name, default clusters_vmd.tcl inside --outdir; "
@@ -367,8 +371,6 @@ def main(argv=None):
     nmol = len(molecules)
 
     times = mcd.times_ps()
-    ps_per_frame = mcd.uniform_ps_per_frame()
-    ns_per_frame = ps_per_frame / 1000.0 if ps_per_frame else 0.0
     total_ns = times[-1] / 1000.0 if times and times[-1] is not None else None
 
     last = a.last_ns if a.last_ns is not None else (case or {}).get("analysis", {}).get("default_last_ns")
@@ -378,6 +380,13 @@ def main(argv=None):
     else:
         sel = list(range(mcd.nframes))
     sel = sel[:: max(1, a.stride)]
+    # a window that mixes cadences (a 10 ps segment, then a 100 ps one) would
+    # let every per-frame average lean toward the finely sampled part
+    keep, resample = namdlib.even_out_spacing(
+        [times[i] for i in sel],
+        [os.path.basename(mcd.frames[i][0].path) for i in sel], a.keep_mixed)
+    if keep is not None:
+        sel = [sel[k] for k in keep]
     if a.max_frames:
         sel = sel[: a.max_frames]
     if not sel:
@@ -389,9 +398,11 @@ def main(argv=None):
     seg_desc = mcd.describe()
     if seg_desc:
         print(f"segments   : {seg_desc}")
+    if resample:
+        print(f"resampled  : {resample}")
     if total_ns is not None:
-        spacing = f"{ps_per_frame:.1f} ps apart" if ps_per_frame else "mixed spacing"
-        span = f"{times[sel[0]] / 1000.0:.1f} -> {total_ns:.1f} ns, {spacing}"
+        span = (f"{times[sel[0]] / 1000.0:.1f} -> {times[sel[-1]] / 1000.0:.1f} ns, "
+                f"{namdlib.spacing_label([times[i] for i in sel])}")
     else:
         span = "step info unavailable"
     print(f"frames     : {len(sel):,} of {mcd.nframes:,}  ({span})")
@@ -535,6 +546,7 @@ def main(argv=None):
     lines = [
         f"trajectory : {', '.join(mcd.segment_names())}",
         f"frames     : {total_frames:,} (stride {a.stride})",
+        *( [f"resampled  : {resample}"] if resample else [] ),
         f"solute     : {nmol} molecules of {dict(kinds)}",
         f"criterion  : {a.mode}, cutoff {a.cutoff} A",
         "",

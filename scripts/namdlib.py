@@ -358,6 +358,116 @@ class MultiDcd:
 
 
 # --------------------------------------------------------------------------- #
+# Frame spacing of a selection
+# --------------------------------------------------------------------------- #
+def window_cadence(times_ns):
+    """Describe the frame spacing of a selection, from its frame times in ns.
+
+    Returns a dict with
+      regular  sorted spacings (ns) that occur at least twice
+      cadence  the coarsest regular spacing, or None when none is regular
+      mixed    True when two or more regular spacings coexist
+    A spacing that occurs once -- the junction between two restart segments --
+    is neither regular nor a weighting problem: what biases per-frame averages
+    is a whole segment sampled at a different cadence from its neighbour.
+    """
+    counts = {}
+    for a, b in zip(times_ns, times_ns[1:]):
+        key = round(b - a, 4)
+        counts[key] = counts.get(key, 0) + 1
+    regular = sorted(s for s, c in counts.items() if c >= 2)
+    return {"regular": regular,
+            "cadence": regular[-1] if regular else None,
+            "mixed": len(regular) > 1}
+
+
+def thin_to_cadence(times_ns, cadence_ns, finest_ns):
+    """Indices to keep so that consecutive kept frames are about cadence_ns apart.
+
+    Greedy: a frame is kept once it sits at least cadence minus half the finest
+    regular spacing from the last kept one, so every kept frame stands for the
+    same amount of time. The final frame is always kept -- "final" in a summary
+    has to mean the last frame of the window.
+    """
+    n = len(times_ns)
+    if not cadence_ns or n < 2:
+        return list(range(n))
+    tol = 0.5 * finest_ns
+    keep = [0]
+    last = times_ns[0]
+    for k in range(1, n):
+        if times_ns[k] - last >= cadence_ns - tol:
+            keep.append(k)
+            last = times_ns[k]
+    if keep[-1] != n - 1:
+        keep.append(n - 1)
+    return keep
+
+
+def segment_shares(times_ns, names):
+    """How much of a selection's time, and of its frames, each segment holds.
+
+    Returns [(name, time_share, frame_share)] ordered by first appearance. Time
+    is shared out trapezoid-wise -- each frame owns half the gap to either
+    neighbour -- so the time shares add up to the window length.
+    """
+    n = len(times_ns)
+    weights = []
+    for k in range(n):
+        lo = times_ns[k - 1] if k else times_ns[k]
+        hi = times_ns[k + 1] if k + 1 < n else times_ns[k]
+        weights.append(0.5 * (hi - lo))
+    total = sum(weights) or 1.0
+    order, acc = [], {}
+    for name, w in zip(names, weights):
+        if name not in acc:
+            order.append(name)
+            acc[name] = [0.0, 0]
+        acc[name][0] += w
+        acc[name][1] += 1
+    return [(name, acc[name][0] / total, acc[name][1] / n) for name in order]
+
+
+def even_out_spacing(times_ps, names, keep_mixed):
+    """Make a selection's frame spacing uniform, or explain why it is not.
+
+    A window that mixes cadences -- a 10 ps segment followed by a 100 ps one --
+    makes every per-frame average lean toward the finely sampled part, because
+    a frame counts once however much time it represents. By default such a
+    window is thinned to its coarsest regular spacing; with keep_mixed every
+    frame is analysed and the returned note quantifies the bias instead.
+    Returns (indices to keep, or None when nothing was dropped, note).
+    """
+    if len(times_ps) < 2 or any(t is None for t in times_ps):
+        return None, ""
+    t = [x / 1000.0 for x in times_ps]
+    cad = window_cadence(t)
+    if not cad["mixed"]:
+        return None, ""
+    spacings = "/".join(f"{s * 1000:g}" for s in cad["regular"])
+    if keep_mixed:
+        shares = "; ".join(f"{n} covers {ts:.0%} of the time with {fs:.0%} of the frames"
+                           for n, ts, fs in segment_shares(t, names))
+        return None, (f"mixed frame spacing ({spacings} ps) kept as requested -- {shares}; "
+                      "per-frame averages lean toward the finely sampled part")
+    keep = thin_to_cadence(t, cad["cadence"], cad["regular"][0])
+    return keep, (f"mixed frame spacing ({spacings} ps) thinned to the coarsest cadence "
+                  f"({cad['cadence'] * 1000:g} ps), {len(t):,} -> {len(keep):,} frames "
+                  "(--keep-mixed analyses every frame)")
+
+
+def spacing_label(times_ps):
+    """'100.0 ps apart' for a uniform selection, or why it is not uniform."""
+    t = [x / 1000.0 for x in times_ps]
+    cad = window_cadence(t)
+    if cad["mixed"]:
+        return "mixed spacing"
+    if cad["cadence"] is None:
+        return "spacing unknown" if len(t) < 2 else "irregular spacing"
+    return f"{cad['cadence'] * 1000:.1f} ps apart"
+
+
+# --------------------------------------------------------------------------- #
 # Geometry / bookkeeping
 # --------------------------------------------------------------------------- #
 def frame_bytes_for(natoms):

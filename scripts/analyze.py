@@ -222,6 +222,10 @@ def parse_args(argv=None):
     p.add_argument("--no-rdf", action="store_true")
     p.add_argument("--no-planes", action="store_true")
     p.add_argument("--no-clusters", action="store_true")
+    p.add_argument("--keep-mixed", action="store_true",
+                   help="analyse every frame even when the selected window mixes frame "
+                        "spacings; per-frame averages then lean toward the finely sampled "
+                        "part (default: thin the window to its coarsest cadence)")
     return p.parse_args(argv)
 
 
@@ -246,8 +250,6 @@ def main(argv=None):
     indices, nmol, per, how = resolve_indices(mcd, psf_natoms, mols)
 
     times = mcd.times_ps()
-    ps_per_frame = mcd.uniform_ps_per_frame()
-    ns_per_frame = ps_per_frame / 1000.0 if ps_per_frame else 0.0
     total_ns = times[-1] / 1000.0 if times and times[-1] is not None else None
 
     last_ns = a.last_ns if a.last_ns is not None else ana.get("default_last_ns")
@@ -265,6 +267,13 @@ def main(argv=None):
     if sel is None:
         sel = list(range(mcd.nframes))
     sel = sel[:: max(1, a.stride)]
+    # a window that mixes cadences (a 10 ps segment, then a 100 ps one) would
+    # let every per-frame average lean toward the finely sampled part
+    keep, resample = namdlib.even_out_spacing(
+        [times[i] for i in sel],
+        [os.path.basename(mcd.frames[i][0].path) for i in sel], a.keep_mixed)
+    if keep is not None:
+        sel = [sel[k] for k in keep]
     if a.max_frames:
         sel = sel[: a.max_frames]
 
@@ -274,9 +283,11 @@ def main(argv=None):
     seg_desc = mcd.describe()
     if seg_desc:
         print(f"segments   : {seg_desc}")
+    if resample:
+        print(f"resampled  : {resample}")
     if total_ns is not None:
-        spacing = f"{ps_per_frame:.1f} ps apart" if ps_per_frame else "mixed spacing"
-        span = f"{times[sel[0]] / 1000.0:.1f} -> {total_ns:.1f} ns, {spacing}"
+        span = (f"{times[sel[0]] / 1000.0:.1f} -> {times[sel[-1]] / 1000.0:.1f} ns, "
+                f"{namdlib.spacing_label([times[i] for i in sel])}")
     else:
         span = "step information unavailable (VMD export)"
     print(f"frames     : {len(sel):,} of {mcd.nframes:,}  ({span})")
@@ -627,6 +638,7 @@ def main(argv=None):
     txt = "\n".join([
         f"trajectory : {', '.join(mcd.segment_names())}",
         f"frames     : {n_used:,} (stride {a.stride})",
+        *( [f"resampled  : {resample}"] if resample else [] ),
         f"box volume : {avg_vol:.0f} A^3 (mean)",
         "",
         *summary,
