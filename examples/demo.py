@@ -129,9 +129,16 @@ def _write_psf(path, nmol):
             for k in range(ATOMS_PER_MOL):
                 serial += 1
                 name = f"C{k + 1}"
-                fh.write(f"{serial:8d} S       {resid:4d} DYE  {name:<4s} C    "
-                         f"{0.0:10.6f} {12.010:10.4f}           0\n")
+                # CHARMM's standard column layout: readers that cut the line by
+                # column (MDAnalysis, CHARMM itself) get the right fields, and
+                # NAMD, which splits on whitespace, accepts it too
+                fh.write(f"{serial:8d} S    {resid:4d} DYE  {name:<4s} C    "
+                         f"{0.0:14.6f}{12.010:14.4f}{0:8d}\n")
+        # every PSF section in its standard order, even the empty ones: strict
+        # readers such as MDAnalysis stop at the first missing section
         fh.write("\n       0 !NBOND\n")
+        fh.write("\n       0 !NTHETA: angles\n")
+        fh.write("\n       0 !NPHI: dihedrals\n")
         fh.write("\n       0 !NIMPHI: impropers\n")
         fh.write("\n       0 !NDON: donors\n")
         fh.write("\n       0 !NACC: acceptors\n")
@@ -155,7 +162,12 @@ def _write_dcd(path, frames):
     title = b"synthetic demo".ljust(80)
     buf = bytearray()
     buf += struct.pack("<i", 84)
-    buf += b"CORD" + struct.pack("<4i", nframes, 0, NSAVC, nframes * NSAVC) + b"\0" * (84 - 4 - 16)
+    # the control block as NAMD writes it: icntrl[10] = 1 says every frame carries a
+    # unit cell and icntrl[19] = 24 marks the current title layout. Left at zero they
+    # make strict readers such as MDAnalysis take the file for an old-style DCD and
+    # reject it.
+    buf += b"CORD" + struct.pack("<20i", nframes, 0, NSAVC, nframes * NSAVC,
+                                 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 24)
     buf += struct.pack("<i", 84)
     buf += struct.pack("<i", 84) + struct.pack("<i", 1) + title + struct.pack("<i", 84)
     buf += struct.pack("<i", 4) + struct.pack("<i", natoms) + struct.pack("<i", 4)
