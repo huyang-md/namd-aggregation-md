@@ -77,6 +77,8 @@ grep "Configuration file is" 04_prod.log
 - [ ] 🤖 `study_report.py --root <父目录> --analysis-root <分析目录>`
 - [ ] ⛔ **没有 BLOCKED 才能写跨体系排序**
 - [ ] ⛔ **聚集趋势必须 stable**，还在 growing 就不比尺寸
+- [ ] ⛔ **引用 Rg 之前看过 `shape.csv` 有没有 `percolating` 行**——有的话写明帧数；
+  大部分帧都是，就不是聚集体而是网络，不能报 Rg
 - [ ] 把最终阈值（滑移角、cutoff、接触判据）写进方法部分
 
 ---
