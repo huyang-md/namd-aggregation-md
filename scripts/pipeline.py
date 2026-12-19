@@ -16,13 +16,16 @@
 
 """One command from a packed structure to runnable NAMD inputs.
 
-Runs the steps that need no chemistry judgement:
-    ③ box from target concentration
-    ④ Packmol packing
-    ⑤ psfgen topology
-    ⑥ VMD solvate + neutralize
-    ⑦ NAMD .conf generation
-    ⑧ pre-flight report
+Runs the steps that need no chemistry judgement (numbered as in docs/tutorial.md):
+    step 3  box from target concentration
+    step 4  Packmol packing
+    step 5  psfgen topology
+    step 6  VMD solvate + neutralize
+    step 7  NAMD .conf generation
+    step 8  pre-flight report
+
+Keep this docstring plain ASCII: it is printed by --help, and a console that
+cannot encode one of its characters turns --help into a UnicodeEncodeError.
 
 It stops and says what is missing when a tool is absent, rather than half-finishing.
 

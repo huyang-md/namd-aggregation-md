@@ -104,6 +104,23 @@ class TestEntryPoints(unittest.TestCase):
                                capture_output=True, text=True, timeout=120)
             self.assertEqual(r.returncode, 0, f"{tool} --help failed: {r.stderr[:300]}")
 
+    def test_help_survives_a_western_console(self):
+        """--help must not depend on what the console can encode.
+
+        Circled digits in a module docstring crashed pipeline.py --help with
+        UnicodeEncodeError on a Western-locale Windows console (cp1252); a
+        Chinese console happened to carry those glyphs, so it only surfaced
+        in CI. PYTHONIOENCODING forces that encoding on any platform.
+        """
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        for tool in self.TOOLS:
+            path = os.path.join(SCRIPTS, f"{tool}.py")
+            r = subprocess.run([sys.executable, path, "--help"],
+                               capture_output=True, timeout=120, env=env)
+            stderr = r.stderr.decode("utf-8", "replace")
+            self.assertEqual(r.returncode, 0,
+                             f"{tool} --help failed on a cp1252 console: {stderr[:300]}")
+
     def test_modules_import(self):
         sys.path.insert(0, SCRIPTS)
         for tool in self.TOOLS:

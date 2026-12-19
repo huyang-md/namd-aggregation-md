@@ -32,7 +32,7 @@ python scripts/aggregate.py --dir examples/demo-case --traj 04_prod.dcd --vmd-ou
 # restarts split the production into segments? pass them all to one analysis
 # python scripts/aggregate.py --dir <case> --traj seg1.dcd seg2.dcd --last-ns 50
 
-# run the test suite (93 tests, synthesises its own data)
+# run the test suite (94 tests, synthesises its own data)
 python -m unittest discover -s tests
 ```
 
@@ -126,7 +126,7 @@ setx MD_TOOLS_DIR "C:\Users\<you>\AppData\Roaming\Python\Python313\Scripts"
 
 ```powershell
 python scripts/study_report.py --help
-python -m unittest discover -s tests        # 93 个测试，应全过
+python -m unittest discover -s tests        # 94 个测试，应全过
 ```
 
 ---
@@ -270,7 +270,7 @@ DCD 读取器兼容：NAMD 的 6 值单元胞记录、9 值记录、以及 VMD �
 ## 7. 测试
 
 ```powershell
-python -m unittest discover -s tests        # 93 个测试
+python -m unittest discover -s tests        # 94 个测试
 ```
 
 测试不需要任何 MD 数据——DCD/PSF/PDB/XSC 都由测试自己合成。覆盖：
