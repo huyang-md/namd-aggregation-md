@@ -45,6 +45,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import namdlib  # noqa: E402
 import scaffold  # noqa: E402
+import aggregate  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -144,39 +145,14 @@ def plane_frame(coords_by_mol, group_atom_idx, cell):
     return np.array(cents), np.array(normals), np.array(rms)
 
 
-def cluster_sizes(centroids, coords_by_mol, cell, cutoff, mode="contact", pad=12.0):
-    """Union-find over molecules; returns list of component sizes."""
-    n = len(centroids)
-    parent = list(range(n))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def union(i, j):
-        ri, rj = find(i), find(j)
-        if ri != rj:
-            parent[rj] = ri
-
-    d = centroids[:, None, :] - centroids[None, :, :]
-    d = namdlib.minimum_image(d, cell)
-    cen_dist = np.linalg.norm(d, axis=2)
-    rows, cols = np.where(np.triu(cen_dist < cutoff + pad, k=1))
-    for i, j in zip(rows, cols):
-        if mode == "centroid":
-            if cen_dist[i, j] <= cutoff:
-                union(i, j)
-            continue
-        delta = coords_by_mol[i][:, None, :] - coords_by_mol[j][None, :, :]
-        delta = namdlib.minimum_image(delta, cell)
-        if np.sqrt((delta ** 2).sum(axis=2)).min() <= cutoff:
-            union(i, j)
-
+def cluster_sizes(coords_by_mol, cell, cutoff, mode="contact"):
+    """Cluster sizes, largest first -- the same criterion as aggregate.py, so the
+    contact search has the same exact centroid bound and loses no contact."""
+    labels = aggregate.labels_from_links(
+        len(coords_by_mol), aggregate.linking_pairs(coords_by_mol, cell, cutoff, mode))
     sizes = defaultdict(int)
-    for i in range(n):
-        sizes[find(i)] += 1
+    for lab in labels:
+        sizes[lab] += 1
     return sorted(sizes.values(), reverse=True)
 
 
@@ -493,7 +469,7 @@ def main(argv=None):
                 n_planes += len(ii)
 
         if not a.no_clusters:
-            sizes = cluster_sizes(centroids, unc, cell, cutoff, a.cluster_mode)
+            sizes = cluster_sizes(unc, cell, cutoff, a.cluster_mode)
             for size in sizes:
                 cluster_counts[size] += 1
             t_val = times[i] / 1000.0 if times[i] is not None else float(i)
