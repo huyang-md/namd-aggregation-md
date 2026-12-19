@@ -219,7 +219,8 @@ step where all three agree.
 
 Reads each DCD header (NSET / ISTART / NSAVC / NSTEP), counts frames on disk, matches
 them against the log's last `ENERGY:` line, then merges the *production* segments per
-system and prints covered ns, gaps and overlaps.
+system and prints covered ns, gaps and overlaps. It ends with the `aggregate.py` command
+for exactly those segments — copy it rather than typing the file list.
 
 Use it whenever someone asks "is this trajectory complete". The header is authoritative:
 NAMD rewrites NSET/NSTEP as it writes, so header and disk count agreeing means every
@@ -229,14 +230,22 @@ Never conclude from the `.log` alone — a buffered log can lag the file, and a 
 
 Mixed frame spacing inside one system is reported explicitly: averaging frames across
 100 ps and 10 ps segments silently gives the coarse segment one tenth of the weight it
-should have. Weight by time, not by frame.
+should have. `aggregate.py` and `analyze.py` therefore thin such a window to its
+coarsest cadence by default; `--keep-mixed` analyses every frame and records the
+resulting bias in `summary.txt`.
 
 ### 5a. Aggregation structure — any self-assembly system
 
 ```powershell
 & $py "$S\aggregate.py" --dir <dir> --traj 04_prod.dcd --last-ns 50
+& $py "$S\aggregate.py" --dir <dir> --traj 04_prod.dcd 04_prod_02.dcd --last-ns 50 --vmd-out
 & $py "$S\aggregate.py" --dir <dir> --traj nowater.dcd --frame-ps 100 --mode contact
 ```
+
+**`--traj` takes several files.** A production run split across restarts is one timeline:
+segments are ordered by DCD step, the frames a restart rewrote are dropped, gaps are
+reported, and `--last-ns` is measured on the real simulation time (a continuation's
+first frame is no longer treated as t = 0).
 
 **This is the part that generalises beyond chromophores.** It finds every residue that is
 neither water nor an ion and treats it as a solute molecule, so it works unchanged for
@@ -251,7 +260,10 @@ and for multi-component systems the **composition** of each cluster. It also acc
 tell a uniform aggregate from a core-shell micelle or vesicle.
 
 Outputs `clusters.csv`, `clusters_timeseries.csv`, `shape.csv`, `composition.csv`
-(multi-component only), `density_profile.csv`, `summary.txt`.
+(multi-component only), `density_profile.csv`, `summary.txt`. Two optional extras:
+`--vmd-out` also writes `clusters_vmd.tcl` — source it in VMD after loading the PSF and
+trajectory to see every cluster in its own colour — and `--plots` renders the same
+numbers as PNGs when matplotlib is installed (skipped with a notice when it is not).
 
 Interpreting it:
 
@@ -272,12 +284,14 @@ without being a physical aggregate. State the criterion whenever you quote a siz
 
 ```powershell
 & $py "$S\analyze.py" --dir <dir> --traj 04_prod.dcd --last-ns 50
+& $py "$S\analyze.py" --dir <dir> --traj 04_prod.dcd 04_prod_final.dcd --last-ns 50
 & $py "$S\analyze.py" --dir <dir> --traj nowater.dcd --frame-ps 124 --plane-mode intra
 & $py "$S\analyze.py" --dir <dir> --traj 04_prod.dcd --outdir <writable path> --max-frames 500
 ```
 
 Works on a full-system or a solute-only trajectory (the atom count decides which; a
-solute-only file must be residue-ordered). Outputs to `<dir>\analysis` by default:
+solute-only file must be residue-ordered). `--traj` takes several files and merges them
+into one timeline exactly as in 5a. Outputs to `<dir>\analysis` by default:
 `rdf_<a>_<b>.csv`, `planes_<A>_<B>_angle.csv`, `planes_<A>_<B>_distance.csv`,
 `clusters.csv`, `summary.txt` — CSV on purpose, so the numbers go straight into Origin
 or Grace.
@@ -330,8 +344,12 @@ about the conditions the aggregates actually formed under. Water-stripped VMD ex
 ### 7. Can the study support its claims yet?
 
 ```powershell
-& $py "$S\study_report.py" --root <parent dir> --analysis-root <where analyze.py wrote>
+& $py "$S\study_report.py" --root <parent dir>
+& $py "$S\study_report.py" --root <parent dir> --analysis-root <a custom layout>
 ```
+
+Summaries are found where `analyze.py` left them, `<root>\<system>\analysis\summary.txt`;
+`--analysis-root` is only needed when they were collected somewhere else.
 
 One row per system (concentration, production ns, J-type %, median interplanar d,
 nearest-neighbour distance, largest cluster, assembly trend) and then a verdict per

@@ -32,7 +32,7 @@ python scripts/aggregate.py --dir examples/demo-case --traj 04_prod.dcd --vmd-ou
 # restarts split the production into segments? pass them all to one analysis
 # python scripts/aggregate.py --dir <case> --traj seg1.dcd seg2.dcd --last-ns 50
 
-# run the test suite (79 tests, synthesises its own data)
+# run the test suite (93 tests, synthesises its own data)
 python -m unittest discover -s tests
 ```
 
@@ -126,7 +126,7 @@ setx MD_TOOLS_DIR "C:\Users\<you>\AppData\Roaming\Python\Python313\Scripts"
 
 ```powershell
 python scripts/study_report.py --help
-python -m unittest discover -s tests        # 79 个测试，应全过
+python -m unittest discover -s tests        # 93 个测试，应全过
 ```
 
 ---
@@ -233,7 +233,7 @@ python "$S\analyze.py" --dir my-case --traj 04_prod.dcd --last-ns 50 --planes ri
 | `inspect_molecule.py` | 自动识别溶质与芳香环系，写入分析配置 |
 | `preflight.py` | 跑前体检：参数文件、盒子、跨 conf 一致性、`firsttimestep` 与 `.xsc`、磁盘够不够、配置有没有被手改 |
 | `restart.py` | 断点续跑：从 `.xsc` 取真实步数、改输出名、算剩余步数和磁盘 |
-| `inspect_traj.py` | 轨迹审计：帧数、覆盖区间、缺口/重叠、日志是否正常结束 |
+| `inspect_traj.py` | 轨迹审计：帧数、覆盖区间、缺口/重叠、日志是否正常结束，并给出建议的分析命令 |
 | `aggregate.py` | **通用自组装分析**：聚集尺寸、形状（Rg/各向异性）、组成、径向密度；`--vmd-out` 出按簇着色的 VMD 脚本，`--plots` 可选出图 |
 | `analyze.py` | 堆叠几何（可选）：RDF / 滑移角 / 层间距 |
 | `compare_systems.py` | 多体系可比性：浓度、帧间隔、时长、力场旋钮 |
@@ -258,7 +258,8 @@ python "$S\analyze.py" --dir my-case --traj 04_prod.dcd --last-ns 50 --planes ri
 - 阶段命名 `01_min` / `02_nvt` / `03_equil_npt` / `04_prod`（不匹配就用 `scaffold.py --force` 重建）
 - 轨迹 `.dcd` + 日志 `.log` 同名
 - 生产轨迹被断点续跑切成几段时，`--traj` 可一次给多个文件：按步号排序拼接、
-  重叠帧自动裁掉、覆盖洞如实报告（`inspect_traj.py` 审计后直接给出建议命令）
+  重叠帧自动裁掉、覆盖洞如实报告（`inspect_traj.py` 审计后直接给出建议命令）；
+  窗口里帧距不一致时（如 10 ps 接 100 ps）默认抽稀到最粗帧距，`--keep-mixed` 保留全部帧
 - 重启文件 `X.restart.coor/.vel/.xsc` 或 `X.coor/.vel/.xsc`
 
 DCD 读取器兼容：NAMD 的 6 值单元胞记录、9 值记录、以及 VMD 导出的无步长信息轨迹
@@ -269,14 +270,14 @@ DCD 读取器兼容：NAMD 的 6 值单元胞记录、9 值记录、以及 VMD �
 ## 7. 测试
 
 ```powershell
-python -m unittest discover -s tests        # 79 个测试
+python -m unittest discover -s tests        # 93 个测试
 ```
 
 测试不需要任何 MD 数据——DCD/PSF/PDB/XSC 都由测试自己合成。覆盖：
 
 | 测试文件 | 覆盖什么 |
 |---|---|
-| `test_core.py` | DCD/PSF/PDB/XSC 解析、周期边界、分子解缠绕、多段轨迹合并 |
+| `test_core.py` | DCD/PSF/PDB/XSC 解析、周期边界、分子解缠绕、多段轨迹合并、混合帧距抽稀 |
 | `test_generators.py` | 盒子反算、Packmol/VMD 脚本、四个 conf 的生成与回读 |
 | `test_checks.py` | conf 解析、漂移检测、`firsttimestep` 校验、可比性判定 |
 | `test_analysis.py` | 回转半径与形状分类、跨边界聚簇、簇判据 |
