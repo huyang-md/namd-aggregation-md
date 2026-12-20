@@ -3,7 +3,7 @@
 本文件记录所有对外可见的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循语义化版本（破坏行为 → 主版本，新功能 → 次版本，修复 → 补丁）。
 
-## [Unreleased]
+## [1.2.0] - 2026-12-20
 
 ### Added
 - `aggregate.py` / `analyze.py` 的 `--traj` 接受多个轨迹文件：按 DCD 步号排序拼接、
