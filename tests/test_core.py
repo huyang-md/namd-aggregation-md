@@ -14,8 +14,10 @@ import namdlib  # noqa: E402
 # --------------------------------------------------------------------------- #
 # synthetic file builders
 # --------------------------------------------------------------------------- #
-def write_dcd(path, coords_list, istart=0, nsavc=1000, title="synthetic"):
-    """Write a NAMD-style DCD. coords_list is a list of (natoms,3) arrays."""
+def write_dcd(path, coords_list, istart=0, nsavc=1000, title="synthetic",
+              cell=(100.0, 0.0, 100.0, 0.0, 0.0, 100.0)):
+    """Write a NAMD-style DCD. coords_list is a list of (natoms,3) arrays; cell is the
+    unit cell as NAMD stores it (h11 h12 h22 h13 h23 h33), a cube of 100 A by default."""
     nframes = len(coords_list)
     natoms = len(coords_list[0])
     titles = title.encode("ascii").ljust(80)
@@ -34,7 +36,7 @@ def write_dcd(path, coords_list, istart=0, nsavc=1000, title="synthetic"):
     for coords in coords_list:
         buf += struct.pack("<i", 48)
         # NAMD order: h11 h12 h22 h13 h23 h33
-        buf += struct.pack("<6d", 100.0, 0.0, 100.0, 0.0, 0.0, 100.0)
+        buf += struct.pack("<6d", *cell)
         buf += struct.pack("<i", 48)
         for d in range(3):
             data = np.asarray(coords, dtype="<f4")[:, d].tobytes()
@@ -402,3 +404,17 @@ class TestWindowCadence(unittest.TestCase):
         self.assertAlmostEqual(sum(s[1] for s in shares), 1.0, places=9)
         self.assertAlmostEqual(sum(s[2] for s in shares), 1.0, places=9)
         self.assertEqual([s[0] for s in shares], ["a", "b"])
+
+
+class TestBoxTilt(unittest.TestCase):
+    def test_a_rectangular_box_has_no_tilt(self):
+        self.assertEqual(namdlib.box_tilt(np.diag([100.0, 80.0, 120.0])), 0.0)
+
+    def test_a_sheared_box_reports_how_far_its_angles_leave_90(self):
+        # the b vector turned by 10 deg away from the y axis, inside the xy plane:
+        # B = (80 sin 10, 80 cos 10, 0) sits in the second column of the cell matrix
+        t = np.radians(10.0)
+        cell = np.array([[100.0, 80.0 * np.sin(t), 0.0],
+                         [0.0, 80.0 * np.cos(t), 0.0],
+                         [0.0, 0.0, 120.0]])
+        self.assertAlmostEqual(namdlib.box_tilt(cell), 10.0, places=6)

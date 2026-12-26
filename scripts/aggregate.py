@@ -61,6 +61,9 @@ import scaffold  # noqa: E402
 
 WATER = {"TIP3", "TIP2", "WAT", "HOH", "SOL", "TIPS", "SPC", "TIP4"}
 IONS = {"SOD", "CLA", "POT", "CAL", "MG", "ZN", "NA", "CL", "K", "CA", "CES", "BRO", "IOD"}
+# a box whose angles leave 90 deg by more than this is reported: every periodic
+# operation here assumes a rectangular box
+BOX_TILT_TOL = 0.5
 
 
 # --------------------------------------------------------------------------- #
@@ -150,6 +153,19 @@ def cluster_labels(coords_by_mol, cell, cutoff, mode):
     """Label array, one per molecule; molecules of one cluster share a label."""
     return labels_from_links(len(coords_by_mol),
                              linking_pairs(coords_by_mol, cell, cutoff, mode))
+
+
+def cluster_sizes_and_percolation(coords_by_mol, cell, cutoff, mode):
+    """(cluster sizes, largest first; whether the largest cluster percolates).
+
+    analyze.py reports cluster sizes with the same criterion as this tool; the
+    flag lets it warn about a "cluster" that is a network joined to its own
+    periodic image, whose size is not an aggregate size.
+    """
+    links = linking_pairs(coords_by_mol, cell, cutoff, mode)
+    groups = group_by_label(labels_from_links(len(coords_by_mol), links))
+    _pts, percolating = gather_cluster(coords_by_mol, groups[0], cell, links)
+    return [len(g) for g in groups], bool(percolating)
 
 
 def group_by_label(labels):
@@ -488,6 +504,7 @@ def main(argv=None):
     dens_frames = 0
     charge_state = Counter()
     n_percolating = 0
+    box_tilt_frames, box_tilt_max = 0, 0.0
 
     offsets = np.concatenate([[0], np.cumsum(per)])
     vmd_labels = None
@@ -496,6 +513,10 @@ def main(argv=None):
         coords, cell = mcd.frame(i, idx)
         if cell is None:
             sys.exit("trajectory has no unit cell; pass a trajectory that carries it")
+        tilt = namdlib.box_tilt(cell)
+        if tilt > BOX_TILT_TOL:
+            box_tilt_frames += 1
+            box_tilt_max = max(box_tilt_max, tilt)
         x = np.asarray(coords, dtype=np.float64)
         mol_xyz = [x[offsets[m]:offsets[m + 1]] for m in range(nmol)]
         mol_xyz = [namdlib.unwrap_molecule(c, cell) for c in mol_xyz]
@@ -613,9 +634,11 @@ def main(argv=None):
     trend = ("growing" if last_mean > first_mean * 1.15
              else "shrinking" if last_mean < first_mean * 0.85 else "stable")
 
+    last_label = ("last discrete frame" if n_percolating
+                  and shape_rows[-1][6] == "percolating" else "last")
     if sized:
         rg_line = (f"radius of gyration of the largest cluster: mean {np.mean(sized):.2f} A, "
-                   f"last {sized[-1]:.2f} A"
+                   f"{last_label} {sized[-1]:.2f} A"
                    + (f"  ({len(sized)} of {total_frames} frames, see PERCOLATION)"
                       if n_percolating else ""))
     else:
@@ -641,6 +664,12 @@ def main(argv=None):
             "to its own image, not a discrete aggregate, so its Rg, shape and radial "
             "density are not reported there and its size is not an aggregate size. "
             "Try --mode centroid or a smaller --cutoff.")
+    if box_tilt_frames:
+        lines.append(
+            f"BOX WARNING: the box is not rectangular -- its angles leave 90 deg by up to "
+            f"{box_tilt_max:.1f} deg in {box_tilt_frames} of {total_frames} frames. Distances "
+            "across the periodic boundary are computed as for a rectangular box and are not "
+            "exact; a box that shears like this comes from a barostat such as useFlexibleCell.")
     if dens_frames:
         peak = float(mid[int(np.argmax(density))])
         lines.append(f"radial density peaks at {peak:.1f} A from the cluster centre "

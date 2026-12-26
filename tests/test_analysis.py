@@ -1,4 +1,5 @@
 """Analysis maths: shape descriptors, periodic-boundary handling, clustering."""
+import json
 import os
 import sys
 import unittest
@@ -174,6 +175,88 @@ class TestPercolationReported(ToolCase):
             rows = fh.read().splitlines()[1:]
         self.assertEqual(len(rows), 2)
         self.assertTrue(all(r.endswith(",percolating") and ",nan," in r for r in rows))
+
+    def test_the_last_rg_says_when_it_is_not_the_last_frame(self):
+        # frame 1: an open column of 24 plus one free molecule; frame 2: the ring
+        atoms = [(k + 1, "DYE", "C1", "C", 0.0, 12.010) for k in range(25)]
+        write_psf(self.p("ionized.psf"), atoms)
+        column = np.array([[2.0 + 4.0 * k, 50.0, 50.0] for k in range(24)]
+                          + [[50.0, 90.0, 90.0]], dtype=np.float32)
+        ring = np.array([[4.0 * k, 50.0, 50.0] for k in range(25)], dtype=np.float32)
+        rg = 4.0 * np.sqrt((24.0 ** 2 - 1.0) / 12.0)      # 24 points 4 A apart
+        write_dcd(self.p("t.dcd"), [column, ring])
+        self.assertEqual(aggregate.main(["--dir", self.dir, "--traj", "t.dcd"]), 0)
+        with open(os.path.join(self.dir, "analysis", "aggregate_summary.txt"), encoding="utf-8") as fh:
+            line = [ln for ln in fh if ln.startswith("radius of gyration")][0]
+        self.assertIn(f"last discrete frame {rg:.2f} A", line)
+        self.assertIn("(1 of 2 frames, see PERCOLATION)", line)
+        # with the discrete frame last, the label stays the plain one
+        write_dcd(self.p("t.dcd"), [ring, column])
+        self.assertEqual(aggregate.main(["--dir", self.dir, "--traj", "t.dcd"]), 0)
+        with open(os.path.join(self.dir, "analysis", "aggregate_summary.txt"), encoding="utf-8") as fh:
+            line = [ln for ln in fh if ln.startswith("radius of gyration")][0]
+        self.assertIn(f", last {rg:.2f} A", line)
+        self.assertNotIn("last discrete frame", line)
+
+
+class TestPercolationInAnalyze(ToolCase):
+    """analyze.py alone must not sell a network as a big aggregate."""
+
+    def _case(self, xyz):
+        atoms = [(k + 1, "DYE", "C1", "C", 0.0, 12.010) for k in range(len(xyz))]
+        write_psf(self.p("ionized.psf"), atoms)
+        frame = np.array(xyz, dtype=np.float32)
+        write_dcd(self.p("t.dcd"), [frame, frame])
+        with open(self.p("case.json"), "w", encoding="utf-8") as fh:
+            json.dump({"name": "sys", "psf": "ionized.psf", "ligand_resname": "DYE"}, fh)
+        self.assertEqual(analyze.main(["--dir", self.dir, "--traj", "t.dcd"]), 0)
+        with open(os.path.join(self.dir, "analysis", "analyze_summary.txt"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_a_cluster_joined_to_its_own_image_is_reported(self):
+        summary = self._case([[4.0 * k, 50.0, 50.0] for k in range(25)])
+        self.assertIn("PERCOLATION: the largest cluster wraps around the periodic box in "
+                      "2 of 2 frames", summary)
+
+    def test_an_ordinary_system_gets_no_percolation_line(self):
+        summary = self._case([[40.0, 50.0, 50.0], [44.0, 50.0, 50.0], [80.0, 80.0, 80.0]])
+        self.assertNotIn("PERCOLATION", summary)
+        self.assertIn("clusters (cutoff 4.0 A, contact):", summary)
+
+
+class TestBoxWarningReported(ToolCase):
+    """A sheared box makes every periodic distance approximate; the tools must say so."""
+
+    XYZ = [[40.0, 50.0, 50.0], [44.0, 50.0, 50.0], [80.0, 80.0, 80.0]]
+
+    def _run(self, tool, cell):
+        atoms = [(k + 1, "DYE", "C1", "C", 0.0, 12.010) for k in range(3)]
+        write_psf(self.p("ionized.psf"), atoms)
+        frame = np.array(self.XYZ, dtype=np.float32)
+        write_dcd(self.p("t.dcd"), [frame, frame], cell=cell)
+        if tool is analyze:
+            with open(self.p("case.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": "sys", "psf": "ionized.psf", "ligand_resname": "DYE"}, fh)
+        self.assertEqual(tool.main(["--dir", self.dir, "--traj", "t.dcd"]), 0)
+        name = "aggregate_summary.txt" if tool is aggregate else "analyze_summary.txt"
+        with open(os.path.join(self.dir, "analysis", name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_a_rectangular_box_raises_no_warning(self):
+        for tool in (aggregate, analyze):
+            self.assertNotIn("BOX WARNING", self._run(tool, (100.0, 0.0, 100.0, 0.0, 0.0, 100.0)))
+
+    def test_a_sheared_box_is_reported_with_its_tilt(self):
+        t = np.radians(10.0)
+        for tool in (aggregate, analyze):
+            txt = self._run(tool, (100.0, 80.0 * np.sin(t), 80.0 * np.cos(t), 0.0, 0.0, 100.0))
+            self.assertIn("BOX WARNING: the box is not rectangular -- its angles leave 90 deg "
+                          "by up to 10.0 deg in 2 of 2 frames", txt)
+
+    def test_a_box_that_barely_moves_is_not_reported(self):
+        t = np.radians(0.2)
+        self.assertNotIn("BOX WARNING", self._run(
+            aggregate, (100.0, 100.0 * np.sin(t), 100.0 * np.cos(t), 0.0, 0.0, 100.0)))
 
 
 class TestClustering(unittest.TestCase):

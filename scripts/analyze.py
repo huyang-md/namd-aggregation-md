@@ -150,12 +150,7 @@ def plane_frame(coords_by_mol, group_atom_idx, cell):
 def cluster_sizes(coords_by_mol, cell, cutoff, mode="contact"):
     """Cluster sizes, largest first -- the same criterion as aggregate.py, so the
     contact search has the same exact centroid bound and loses no contact."""
-    labels = aggregate.labels_from_links(
-        len(coords_by_mol), aggregate.linking_pairs(coords_by_mol, cell, cutoff, mode))
-    sizes = defaultdict(int)
-    for lab in labels:
-        sizes[lab] += 1
-    return sorted(sizes.values(), reverse=True)
+    return aggregate.cluster_sizes_and_percolation(coords_by_mol, cell, cutoff, mode)[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -389,6 +384,8 @@ def main(argv=None):
     stack_n = 0
     cluster_counts = defaultdict(int)
     cluster_series = []
+    n_percolating = 0
+    box_tilt_frames, box_tilt_max = 0, 0.0
     volume_sum = 0.0
     n_used = 0
     plane_rms = []
@@ -399,6 +396,10 @@ def main(argv=None):
         coords, cell = mcd.frame(i, indices)
         if cell is None:
             cell = fallback_cell
+        tilt = namdlib.box_tilt(cell)
+        if tilt > aggregate.BOX_TILT_TOL:
+            box_tilt_frames += 1
+            box_tilt_max = max(box_tilt_max, tilt)
         x = np.asarray(coords, dtype=np.float64)
         vol = abs(np.linalg.det(cell))
         volume_sum += vol
@@ -471,7 +472,9 @@ def main(argv=None):
                 n_planes += len(ii)
 
         if not a.no_clusters:
-            sizes = cluster_sizes(unc, cell, cutoff, a.cluster_mode)
+            sizes, percolating = aggregate.cluster_sizes_and_percolation(
+                unc, cell, cutoff, a.cluster_mode)
+            n_percolating += percolating
             for size in sizes:
                 cluster_counts[size] += 1
             t_val = times[i] / 1000.0 if times[i] is not None else float(i)
@@ -597,6 +600,13 @@ def main(argv=None):
                        f"{big / max(1, total) * 100:.1f}% of frames have clusters, "
                        f"largest ever {max(cluster_counts) if cluster_counts else 0} molecules "
                        f"-> clusters.csv")
+        if n_percolating:
+            # a cluster joined to its own periodic image is a network, not an aggregate
+            summary.append(
+                f"PERCOLATION: the largest cluster wraps around the periodic box in "
+                f"{n_percolating} of {n_used:,} frames -- there it is a contact network joined "
+                "to its own image, not a discrete aggregate, and its size is not an aggregate "
+                "size. aggregate.py marks those frames 'percolating' in shape.csv.")
         f4 = os.path.join(outdir, "clusters_timeseries.csv")
         with open(f4, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
@@ -612,6 +622,13 @@ def main(argv=None):
                 "shrinking" if last < first * 0.85 else "stable")
             summary.append(f"assembly trend: mean cluster {first:.1f} -> {last:.1f} molecules "
                            f"({trend}) -> {os.path.basename(f4)}")
+
+    if box_tilt_frames:
+        summary.append(
+            f"BOX WARNING: the box is not rectangular -- its angles leave 90 deg by up to "
+            f"{box_tilt_max:.1f} deg in {box_tilt_frames} of {n_used:,} frames. Distances "
+            "across the periodic boundary are computed as for a rectangular box and are not "
+            "exact; a box that shears like this comes from a barostat such as useFlexibleCell.")
 
     txt = "\n".join([
         f"trajectory : {', '.join(mcd.segment_names())}",

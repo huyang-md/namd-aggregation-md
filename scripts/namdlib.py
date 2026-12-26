@@ -492,6 +492,27 @@ def minimum_image(delta, cell):
     return delta - np.round(delta / lengths) * lengths
 
 
+def box_tilt(cell):
+    """How far the box angles leave 90 degrees; 0.0 for a rectangular box.
+
+    The cell is the upper-triangular matrix the DCD and XSC readers return, whose
+    columns are the box vectors: A = (h11, 0, 0), B = (h12, h22, 0), C = (h13, h23, h33).
+    Every periodic-boundary operation here treats the box as rectangular, and even the
+    box lengths it uses are the lengths of the matrix rows rather than of these vectors.
+    A box sheared by a barostat (NAMD's useFlexibleCell) therefore gives distances that
+    are only approximate, and the tools warn once this exceeds a tolerance.
+    """
+    a, b, c = (np.asarray(cell, dtype=float)[:, k] for k in range(3))
+    if b[0] == 0.0 and c[0] == 0.0 and c[1] == 0.0:
+        return 0.0
+
+    def angle(u, v):
+        cos = np.clip(u @ v / (np.linalg.norm(u) * np.linalg.norm(v)), -1.0, 1.0)
+        return np.degrees(np.arccos(cos))
+
+    return max(abs(angle(b, c) - 90.0), abs(angle(a, c) - 90.0), abs(angle(a, b) - 90.0))
+
+
 def unwrap_molecule(x, cell):
     """Return the molecule's atoms in the global frame, made whole across the boundary.
 

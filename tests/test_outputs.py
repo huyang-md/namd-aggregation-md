@@ -211,7 +211,7 @@ class TestSummariesKeptApart(ToolCase):
 
 
 class TestPercolationInStudyReport(ToolCase):
-    """study_report reads the percolating frames out of aggregate.py's shape.csv."""
+    """study_report reads the percolating frames out of shape.csv, or out of the summary."""
 
     SUMMARY = ("slip angle: mean 20.0 deg, J-type (> 32 deg) 90.0%\n"
                "stacked pairs (lateral <= 6.0 A, |d| <= 8.0 A): interplanar d median 3.5 A, "
@@ -221,12 +221,12 @@ class TestPercolationInStudyReport(ToolCase):
                "largest ever 20 molecules\n"
                "assembly trend: mean cluster 5.0 -> 6.0 molecules (stable)\n")
 
-    def _report(self, shapes):
+    def _report(self, shapes, extra=""):
         d = os.path.join(self.dir, "sys")
         os.makedirs(os.path.join(d, "analysis"))
         write_psf(os.path.join(d, "ionized.psf"), [(1, "LIG", "C1", "C", 0.0, 12.010)])
         with open(os.path.join(d, "analysis", "summary.txt"), "w", encoding="utf-8") as fh:
-            fh.write(self.SUMMARY)
+            fh.write(self.SUMMARY + extra)
         if shapes is not None:
             with open(os.path.join(d, "analysis", "shape.csv"), "w", encoding="utf-8") as fh:
                 fh.write("time_ns,largest_cluster,Rg_A,asphericity,acylindricity,"
@@ -254,3 +254,13 @@ class TestPercolationInStudyReport(ToolCase):
         rc, out = self._report(None)
         self.assertEqual(rc, 0)
         self.assertNotIn("percolation", out)
+
+    def test_the_summary_line_is_read_when_analyze_py_ran_alone(self):
+        # analyze.py writes no shape.csv; its own PERCOLATION line carries the count
+        rc, out = self._report(None, extra=(
+            "PERCOLATION: the largest cluster wraps around the periodic box in 6 of 10 frames "
+            "-- there it is a contact network joined to its own image, not a discrete "
+            "aggregate, and its size is not an aggregate size.\n"))
+        self.assertEqual(rc, 2)
+        self.assertIn("[BLOCKED] Largest cluster is a discrete object", out)
+        self.assertIn("wraps around the periodic box in 6 of 10 frames (60.0%)", out)

@@ -46,16 +46,29 @@ RE_CLUST = re.compile(r"clusters \(cutoff ([\d.]+) A, (\w+)\): ([\d.]+)% of fram
                       r"clusters, largest ever (\d+) molecules")
 RE_TREND = re.compile(r"assembly trend: mean cluster ([\d.]+) -> ([\d.]+) molecules \((\w+)\)")
 RE_SANITY = re.compile(r"SANITY FAIL")
+RE_PERCOLATION = re.compile(r"PERCOLATION: the largest cluster wraps around the periodic box "
+                            r"in (\d+) of ([\d,]+) frames")
 
 
 def read_percolation(analysis_dir):
-    """(frames, percolating frames) from aggregate.py's shape.csv, or None without one."""
+    """(frames, percolating frames), or None when nothing on disk says.
+
+    aggregate.py's shape.csv is the first choice; without it the PERCOLATION line
+    that either analysis tool writes into its summary tells the same story, so a
+    system analysed with analyze.py alone is covered too.
+    """
     path = os.path.join(analysis_dir, "shape.csv")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            shapes = [row.get("shape") for row in csv.DictReader(fh)]
+        return len(shapes), sum(1 for s in shapes if s == "percolating")
+    path = os.path.join(analysis_dir, "summary.txt")
     if not os.path.exists(path):
         return None
-    with open(path, encoding="utf-8") as fh:
-        shapes = [row.get("shape") for row in csv.DictReader(fh)]
-    return len(shapes), sum(1 for s in shapes if s == "percolating")
+    hit = RE_PERCOLATION.search(open(path, encoding="utf-8", errors="replace").read())
+    if not hit:
+        return None
+    return int(hit.group(2).replace(",", "")), int(hit.group(1))
 
 
 def read_metrics(analysis_dir):
@@ -165,7 +178,7 @@ def main(argv=None):
     percolating = {s["name"]: metrics[s["name"]] for s in systems
                    if metrics.get(s["name"]) and metrics[s["name"]].get("percolating_frames")}
     if percolating:
-        print("\npercolation (from aggregate.py's shape.csv):")
+        print("\npercolation (the largest cluster joined to its own periodic image):")
         for name, m in percolating.items():
             n, tot = m["percolating_frames"], m["shape_frames"]
             print(f"  {name}: the largest cluster wraps around the periodic box in {n} of "
