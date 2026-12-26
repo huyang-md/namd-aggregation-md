@@ -32,7 +32,7 @@ python scripts/aggregate.py --dir examples/demo-case --traj 04_prod.dcd --vmd-ou
 # restarts split the production into segments? pass them all to one analysis
 # python scripts/aggregate.py --dir <case> --traj seg1.dcd seg2.dcd --last-ns 50
 
-# run the test suite (103 tests, synthesises its own data)
+# run the test suite (112 tests, synthesises its own data)
 python -m unittest discover -s tests
 # second opinion: recompute the demo cases with an independent implementation built on MDAnalysis
 python -m pip install "mdanalysis>=2.7,<3"
@@ -129,7 +129,7 @@ setx MD_TOOLS_DIR "C:\Users\<you>\AppData\Roaming\Python\Python313\Scripts"
 
 ```powershell
 python scripts/study_report.py --help
-python -m unittest discover -s tests        # 103 个测试，应全过
+python -m unittest discover -s tests        # 112 个测试，应全过
 ```
 
 ---
@@ -275,7 +275,7 @@ DCD 读取器兼容：NAMD 的 6 值单元胞记录、9 值记录、以及 VMD �
 ## 7. 测试
 
 ```powershell
-python -m unittest discover -s tests        # 103 个测试
+python -m unittest discover -s tests        # 112 个测试
 ```
 
 测试不需要任何 MD 数据——DCD/PSF/PDB/XSC 都由测试自己合成。覆盖：
@@ -337,6 +337,11 @@ GitHub Actions 会在每次 push 时于 Linux 和 Windows 上各跑 Python 3.10 
 - 聚集尺寸依赖判据（接触/质心、cutoff），换判据数字会变；报告时写明判据。
 - 跨体系比较尺寸前，必须确认浓度、帧间隔、时长、力场旋钮一致——
   `compare_systems.py` 和 `study_report.py` 就是干这个的。
+- **分析默认盒子是长方体**（三个角都是 90°），周期性边界按长方体处理。用
+  `useFlexibleCell yes` 这类会让盒子剪切的条件跑出来的轨迹，跨边界的距离只是近似；
+  这时汇总里会出现 `BOX WARNING` 行（偏离多少度、多少帧），看到它就不要把接触、RDF、
+  层间距当作精确值引用。本工具自己搭的体系（`useFlexibleCell no`）不受影响。
+- **Rg 按原子数加权**（含氢原子），不是文献里常见的质量加权；和文献值比较时注意口径。
 
 ---
 

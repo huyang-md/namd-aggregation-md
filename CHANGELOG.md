@@ -3,6 +3,20 @@
 本文件记录所有对外可见的变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循语义化版本（破坏行为 → 主版本，新功能 → 次版本，修复 → 补丁）。
 
+## [Unreleased]
+
+### Added
+- 非长方体盒子的告警：盒子的角偏离 90° 超过 0.5° 时，`aggregate.py` 和 `analyze.py`
+  的汇总给出 `BOX WARNING` 行（偏离多少度、涉及多少帧）。分析里的周期性边界处理
+  默认盒子是长方体，被剪切过的盒子上跨边界的距离只是近似——以前这一点没有任何提示
+- `analyze.py` 的簇统计报告渗流：最大簇连到自身周期像时，汇总给出 `PERCOLATION`
+  行，与 `aggregate.py` 是同一判据；只跑堆叠层的人不会再把网络当成大聚集体
+- `study_report.py` 在没有 `shape.csv` 时，从汇总的 `PERCOLATION` 行读取渗流帧数
+
+### Changed
+- `aggregate.py` 汇总里，末帧渗流时 Rg 的末值标为 `last discrete frame`
+  （原来写 `last`，容易被当成最后一帧的值）
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

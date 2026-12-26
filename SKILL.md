@@ -277,6 +277,12 @@ Interpreting it:
   (vesicle); a monotonic decay means a solid core.
 - **Composition drifting over time** in a co-assembly indicates demixing — compare the
   first and last quarters of `composition.csv`, not a single frame.
+- **Rg is atom-count weighted** (hydrogens included, masses ignored), not the mass-weighted
+  radius of gyration most papers quote — say which one you report.
+- **The box is taken to be rectangular.** A `BOX WARNING` line in the summary means the box
+  shears (angles off 90° in part or all of the frames): periodic distances are only
+  approximate there. Do not quote contacts, RDFs or interplanar distances from such a run
+  without saying so.
 
 Two guards worth remembering: the cluster criterion is a choice (contact vs centroid,
 `--cutoff`), and with a percolating network the "largest cluster" can be most of the box
@@ -306,7 +312,9 @@ into one timeline exactly as in 5a. Outputs to `<dir>\analysis` by default:
 `rdf_<a>_<b>.csv`, `planes_<A>_<B>_angle.csv`, `planes_<A>_<B>_distance.csv`,
 `clusters.csv`, `summary.txt` (also kept as `analyze_summary.txt`, for the same reason as
 in 5a) — CSV on purpose, so the numbers go straight into Origin
-or Grace.
+or Grace. Its cluster statistics use the same criterion as `aggregate.py`, and when the
+largest cluster is joined to its own periodic image its summary carries the same
+`PERCOLATION` line — so this layer alone will not sell a network as a big aggregate.
 
 What it computes:
 
@@ -372,7 +380,8 @@ claim, drawn from `reference/protocol.md`:
 - `Assembly has equilibrated` — no system still growing, otherwise a size ranking is
   measuring the clock rather than the chemistry;
 - `Largest cluster is a discrete object` — blocked when the largest cluster wraps around
-  the periodic box in most frames of a system (read from `aggregate.py`'s `shape.csv`);
+  the periodic box in most frames of a system (read from `shape.csv`, or from the
+  `PERCOLATION` line of the summary when there is no `shape.csv`);
   a few such frames are listed above the claims instead — quote that count next to any
   Rg;
 - `Substituent comparison` — blocked while concentration, frame spacing, run length or

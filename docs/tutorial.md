@@ -574,13 +574,18 @@ vmd -dispdev text -e check.tcl     # check.tcl 里 package require psfgen / solv
 `shape.csv` 里有三个量：
 
 - **Rg**（回转半径）：聚集体有多大。判断紧密程度时看 Rg 与 N^(1/3) 是否同步增长。
+  按原子数加权、含氢原子，不是文献里常见的质量加权，和文献值比较时注意口径。
 - **rel_anisotropy**：接近 0 = 球形；0.5–0.8 = 棒状；接近 1 = 极度拉伸。
 - **asphericity / acylindricity**：分别衡量"偏离球"和"偏离圆柱"。
 - **`percolating`**：最大簇沿分子间的接触关系绕盒子一圈，连到了自己的周期像。
   这种"簇"不是一个有确定大小的物体，Rg 和三个形状量记为 `nan`，也不计入平均 Rg；
-  `summary.txt` 里有 `PERCOLATION: ... in N of M frames` 给出帧数。个别帧如此，说明
+  `summary.txt` 里有 `PERCOLATION: ... in N of M frames` 给出帧数（只跑 `analyze.py`
+  时它的汇总里也有这一行）。个别帧如此，说明
   聚集体只是那段时间跨边界碰到了自己，引用平均 Rg 时注明；大部分帧如此，体系是
   凝胶/网络，按上表"凝胶网络"一行来读，而不是报 Rg。
+- **`BOX WARNING`**：汇总里出现这一行，说明盒子被剪切过（角度偏离 90° 超过 0.5°）。
+  分析的周期性边界按长方体处理，这时跨边界的距离只是近似，接触、RDF、层间距都
+  不要当作精确值引用。
 
 ### 判据仍然要写明
 
