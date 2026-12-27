@@ -16,6 +16,9 @@
 ### Changed
 - `aggregate.py` 汇总里，末帧渗流时 Rg 的末值标为 `last discrete frame`
   （原来写 `last`，容易被当成最后一帧的值）
+- `tests/test_docs.py` 的个人数据检查：通用规则（Windows 用户目录）留在测试里；
+  维护者自己的私有词条——体系名、本机路径、具体数值——放在不提交的
+  `tests/forbidden.local.txt`（每行一个正则），检查失败时只报文件和行号，不回显内容
 
 ## [1.2.0] - 2026-12-20
 

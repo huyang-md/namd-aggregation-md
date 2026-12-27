@@ -32,7 +32,7 @@ python scripts/aggregate.py --dir examples/demo-case --traj 04_prod.dcd --vmd-ou
 # restarts split the production into segments? pass them all to one analysis
 # python scripts/aggregate.py --dir <case> --traj seg1.dcd seg2.dcd --last-ns 50
 
-# run the test suite (112 tests, synthesises its own data)
+# run the test suite (113 tests, synthesises its own data)
 python -m unittest discover -s tests
 # second opinion: recompute the demo cases with an independent implementation built on MDAnalysis
 python -m pip install "mdanalysis>=2.7,<3"
@@ -129,7 +129,7 @@ setx MD_TOOLS_DIR "C:\Users\<you>\AppData\Roaming\Python\Python313\Scripts"
 
 ```powershell
 python scripts/study_report.py --help
-python -m unittest discover -s tests        # 112 个测试，应全过
+python -m unittest discover -s tests        # 113 个测试，应全过
 ```
 
 ---
@@ -275,7 +275,7 @@ DCD 读取器兼容：NAMD 的 6 值单元胞记录、9 值记录、以及 VMD �
 ## 7. 测试
 
 ```powershell
-python -m unittest discover -s tests        # 112 个测试
+python -m unittest discover -s tests        # 113 个测试
 ```
 
 测试不需要任何 MD 数据——DCD/PSF/PDB/XSC 都由测试自己合成。覆盖：
@@ -289,13 +289,18 @@ python -m unittest discover -s tests        # 112 个测试
 | `test_outputs.py` | VMD 按簇着色脚本、PNG 出图（出图部分装了 matplotlib 才跑） |
 | `test_docs.py` | 编码/BOM、语法、无个人数据、每个工具的 `--help` |
 
+"无个人数据"这条检查文档和脚本里不能出现 Windows 用户目录；与自己工作相关的私有词条
+（体系名、本机路径、具体数值）不要写进仓库——放进不提交的 `tests/forbidden.local.txt`
+（每行一个正则，`.gitignore` 已忽略它），测试会一并检查。检查失败时只报文件和行号，
+不回显命中的内容。
+
 其中几条是**回归测试**，专门盯住真出现过的 bug：
 
 - `test_unwrap_molecule_stays_in_global_frame` —— 分子解缠绕曾把每个分子重新以自身为原点，
   导致所有分子间距离作废
 - `test_gather_cluster_rejoins_across_boundary` —— 聚集体跨周期边界时 Rg 曾被算得明显偏大
 - `test_gather_cluster_keeps_a_cluster_larger_than_half_the_box_whole` —— 簇比半个盒子长时，
-  远端的分子被折到了错误的周期像上，Rg 偏大（一条真实轨迹上 46 Å，应为 38 Å）
+  远端的分子被折到了错误的周期像上，Rg 偏大、形状误判
 - `test_contact_search_finds_tip_to_tip_contacts_of_long_molecules` —— 质心预筛只用固定的 12 Å
   余量，长分子首尾相接的接触被漏掉
 - `test_a_cluster_joined_to_its_own_image_is_reported_as_such` —— 连到自身周期像的簇

@@ -13,9 +13,19 @@ def _read(path, encoding="utf-8", errors="replace"):
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SCRIPTS = os.path.join(ROOT, "scripts")
 
-# Anything that must not appear in a public repository.
+# Anything that must not appear in a public repository. Only rules that carry no
+# private terms themselves live here: a Windows user directory, in the escaped form
+# Python prints it and in plain form (a "<you>" placeholder is allowed). The terms
+# that are private to the maintainer's own work -- system names, paths, numbers --
+# belong in tests/forbidden.local.txt, one Python regular expression per line; that
+# file is never committed (see .gitignore), and without it only the rules here run.
 FORBIDDEN = [re.compile(r"[A-Za-z]:\\\\Users\\\\"),
              re.compile(r"[A-Za-z]:\\Users\\[^\\<>]")]
+_LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "forbidden.local.txt")
+if os.path.exists(_LOCAL):
+    with open(_LOCAL, encoding="utf-8") as _fh:
+        FORBIDDEN += [re.compile(line.rstrip("\r\n")) for line in _fh
+                      if line.strip() and not line.lstrip().startswith("#")]
 
 
 def walk(exts=None):
@@ -25,6 +35,12 @@ def walk(exts=None):
             if exts and not f.endswith(exts):
                 continue
             yield os.path.join(dirpath, f)
+
+
+def _flagged(line):
+    """Whether any forbidden rule matches this line. The matching text is never
+    reported, so that a failure cannot paste a private term into a CI log."""
+    return any(rx.search(line) for rx in FORBIDDEN)
 
 
 class TestEncoding(unittest.TestCase):
@@ -55,12 +71,20 @@ class TestEncoding(unittest.TestCase):
 
 
 class TestNoPersonalData(unittest.TestCase):
+    def test_the_rules_catch_what_they_are_for(self):
+        # the guard itself must work: a user directory in either form is flagged,
+        # a placeholder for one is not
+        self.assertTrue(_flagged(r'"outdir": "C:\\Users\\someone\\runs"'))
+        self.assertTrue(_flagged(r'open(r"C:\Users\someone\x.psf")'))
+        self.assertFalse(_flagged(r'setx TOOLS "C:\Users\<you>\Scripts"'))
+
     def test_no_forbidden_strings(self):
         hits = []
         for p in walk((".md", ".py", ".txt")):
-            for i, line in enumerate(open(p, encoding="utf-8", errors="replace"), 1):
-                if any(rx.search(line) for rx in FORBIDDEN):
-                    hits.append(f"{os.path.relpath(p, ROOT)}:{i}: {line.strip()[:70]}")
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                for i, line in enumerate(fh, 1):
+                    if _flagged(line):
+                        hits.append(f"{os.path.relpath(p, ROOT)}:{i}")
         self.assertEqual(hits, [])
 
 
